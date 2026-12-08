@@ -54,8 +54,8 @@ import java.util.*;
  *           UTF-8 text ({@code null} when the body is empty). The claimed record itself is not changed.</li>
  *     </ul></li>
  *   <li><b>Store failures.</b> A {@link RuntimeException} from {@code complete} or {@code delete} is logged and
- *       swallowed. The response has been produced, so the client must still get it; the record then simply stays
- *       until its TTL ends. A {@code false} from {@code complete} (the key expired mid-request) is not an error.</li>
+ *       swallowed. The response has been produced, so the client must still get it; the {@code PENDING} record then
+ *       simply stays until its in-progress lease ends. A {@code false} from {@code complete} (the key expired mid-request) is not an error.</li>
  *   <li><b>Release.</b> Only <em>after</em> the store call (so the record is final before the client can retry),
  *       and even if that call failed, send the held response to the client.</li>
  * </ol>
@@ -143,7 +143,7 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
         if (claim != null && request.isAsyncStarted()) {
             // A handler the startup check could not recognise (it is declared to return Object, or starts async by
             // itself) completes later, outside this filter, so the response can never be saved. Leaving the record
-            // PENDING would lock the key out for the whole TTL; release it instead and say so.
+            // PENDING would lock the key out until its lease ends; release it instead and say so.
             log.warn("An @Idempotent handler started asynchronous processing, which is not supported; the idempotency "
                     + "key is released and this endpoint is not protected against retries");
             deleteQuietly(claim);
@@ -191,7 +191,7 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
                 release(claim);
             }
         } catch (RuntimeException e) {
-            log.warn("Could not settle idempotency record; it stays until its TTL ends", e);
+            log.warn("Could not settle idempotency record; it stays until its in-progress lease ends", e);
         }
     }
 

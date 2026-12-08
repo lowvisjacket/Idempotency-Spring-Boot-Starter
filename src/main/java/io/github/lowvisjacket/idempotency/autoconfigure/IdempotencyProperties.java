@@ -12,6 +12,8 @@ import java.time.Duration;
  * <pre>
  * idempotency.enabled=true
  * idempotency.max-response-body-bytes=65536
+ * idempotency.max-request-body-bytes=65536
+ * idempotency.in-progress-lease=1m
  * idempotency.namespace=orders-service
  * idempotency.key-secret=change-me
  * idempotency.caller-headers=X-Tenant-Id
@@ -29,8 +31,7 @@ import java.time.Duration;
  * <p>This class only holds values; it does no work. It is bound by Spring Boot (setters are how the values get in),
  * so every property needs a getter and a setter.
  *
- * <p>Not yet configurable (they are constants in {@link IdempotencyDefaults} for now): the request body cap, the
- * header name (it lives on {@code @Idempotent}), and the default TTL.
+ * <p>Not configurable here: the header name and the TTL (both live on {@code @Idempotent}).
  *
  * @see IdempotencyAutoConfiguration
  */
@@ -45,6 +46,47 @@ public class IdempotencyProperties {
 
     /** Integer representing the max byte size of the response body **/
     private int maxResponseBodyBytes = IdempotencyDefaults.MAX_RESPONSE_SIZE_BYTES;
+
+    /** Largest request body (bytes) buffered for fingerprinting; a bigger one on an idempotent endpoint gets 413. */
+    private int maxRequestBodyBytes = IdempotencyDefaults.MAX_BODY_SIZE_BYTES;
+
+    /**
+     * How long a key stays locked as "in progress" while its request runs. A crashed request frees its key after
+     * this long instead of after the whole TTL. Must be longer than your slowest idempotent request.
+     */
+    private Duration inProgressLease = IdempotencyDefaults.IN_PROGRESS_LEASE;
+
+    /** @return the most request-body bytes buffered so the request can be fingerprinted */
+    public int getMaxRequestBodyBytes() {
+        return maxRequestBodyBytes;
+    }
+
+    /**
+     * @param maxRequestBodyBytes zero or more; a bigger body on an {@code @Idempotent} endpoint is refused with 413
+     * @throws IllegalArgumentException if negative
+     */
+    public void setMaxRequestBodyBytes(int maxRequestBodyBytes) {
+        if (maxRequestBodyBytes < 0) {
+            throw new IllegalArgumentException("idempotency.max-request-body-bytes must be zero or more: " + maxRequestBodyBytes);
+        }
+        this.maxRequestBodyBytes = maxRequestBodyBytes;
+    }
+
+    /** @return how long an in-progress claim is held before it expires on its own */
+    public Duration getInProgressLease() {
+        return inProgressLease;
+    }
+
+    /**
+     * @param inProgressLease longer than zero
+     * @throws IllegalArgumentException if null, zero or negative
+     */
+    public void setInProgressLease(Duration inProgressLease) {
+        if (inProgressLease == null || inProgressLease.isZero() || inProgressLease.isNegative()) {
+            throw new IllegalArgumentException("idempotency.in-progress-lease must be longer than zero: " + inProgressLease);
+        }
+        this.inProgressLease = inProgressLease;
+    }
 
     /** Separates applications that share one Redis. Letters, digits, '.', '_' and '-' only. Empty for none. */
     private String namespace = "";

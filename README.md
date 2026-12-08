@@ -1,7 +1,7 @@
 # Idempotency Spring Boot Starter
 
 [![CI](https://github.com/lowvisjacket/Idempotency-Spring-Boot-Starter/actions/workflows/ci.yml/badge.svg)](https://github.com/lowvisjacket/Idempotency-Spring-Boot-Starter/actions/workflows/ci.yml)
-![Version 1.0.0](https://img.shields.io/badge/version-1.0.0-blue.svg)
+![Version 0.1.0-SNAPSHOT](https://img.shields.io/badge/version-0.1.0--SNAPSHOT-orange.svg)
 [![Java 21](https://img.shields.io/badge/Java-21-orange.svg)](https://adoptium.net/)
 [![Spring Boot 4](https://img.shields.io/badge/Spring%20Boot-4.x-6DB33F.svg)](https://spring.io/projects/spring-boot)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
@@ -25,6 +25,9 @@ Idempotency-Key: abc123             Idempotency-Key: abc123             Idempote
                                          Idempotency-Replayed: true          Idempotency-Replayed: true
 ```
 
+> **Status: early (0.x).** The behaviour below is implemented and tested, but settings and APIs may still change
+> before 1.0. The library is not published to Maven Central or any other repository: you build it from source.
+
 ## Requirements
 
 - Java 21
@@ -33,13 +36,24 @@ Idempotency-Key: abc123             Idempotency-Key: abc123             Idempote
 
 ## Quick start
 
-**1. Add the starter and Redis.**
+**1. Build the starter and install it into your local Maven repository** (`~/.m2`).
+
+```
+git clone https://github.com/lowvisjacket/Idempotency-Spring-Boot-Starter.git
+cd Idempotency-Spring-Boot-Starter
+./mvnw install -DskipTests
+```
+
+`-DskipTests` is there because the tests need Docker (see [Building](#building)). With Docker running, drop it and
+the tests run as part of the install.
+
+**2. Add the starter and Redis** to your application.
 
 ```xml
 <dependency>
     <groupId>io.github.lowvisjacket</groupId>
     <artifactId>idempotency-spring-boot-starter</artifactId>
-    <version>1.0.0</version>
+    <version>0.1.0-SNAPSHOT</version>
 </dependency>
 <dependency>
     <groupId>org.springframework.boot</groupId>
@@ -47,12 +61,15 @@ Idempotency-Key: abc123             Idempotency-Key: abc123             Idempote
 </dependency>
 ```
 
-**2. Point Spring at Redis** as you normally would (`spring.data.redis.host`, and so on). There is nothing to configure
+With Gradle, add `mavenLocal()` to `repositories` and use
+`implementation 'io.github.lowvisjacket:idempotency-spring-boot-starter:0.1.0-SNAPSHOT'`.
+
+**3. Point Spring at Redis** as you normally would (`spring.data.redis.host`, and so on). There is nothing to configure
 for the library itself: with a Redis connection present it switches itself on.
 
-**3. Annotate the endpoints** that must not run twice, on a method or on a whole controller class.
+**4. Annotate the endpoints** that must not run twice, on a method or on a whole controller class.
 
-**4. Clients send a key** with every such request: a unique value per *intended* operation, such as a UUID, reused
+**5. Clients send a key** with every such request: a unique value per *intended* operation, such as a UUID, reused
 unchanged when they retry.
 
 ```
@@ -80,7 +97,7 @@ A key is 1 to 255 printable ASCII characters with no spaces. Endpoints without t
 | Same key while the first is still running | `409` with `Retry-After: 1`. |
 | Same key, but a **different** request | `422`. The saved response is never shown. |
 | Key missing, repeated, or not acceptable | `400`. |
-| Request body larger than 2 KB | `413`. |
+| Request body larger than `idempotency.max-request-body-bytes` (64 KB by default) | `413`. |
 | Caller cannot be identified, with `idempotency.anonymous-access=reject` | `401`. |
 | Same key, but the first request finished with a response that could not be saved, with `idempotency.on-unreplayable-response=block` | `409`. The controller does not run again. |
 | The store cannot be reached | `503` with `Retry-After: 5`. The request is refused rather than run unprotected. |
@@ -144,6 +161,10 @@ All settings are optional.
 ```properties
 idempotency.enabled=true
 idempotency.max-response-body-bytes=65536
+# Largest request body on an @Idempotent endpoint; larger gets 413
+idempotency.max-request-body-bytes=65536
+# How long a key stays "in progress" before it frees itself (see below)
+idempotency.in-progress-lease=1m
 
 # Prefix for Redis keys: letters, digits, . _ - (default: none)
 idempotency.namespace=orders
@@ -168,6 +189,16 @@ idempotency.circuit-breaker.permitted-calls-in-half-open-state=3
 
 `idempotency.enabled=false` switches the whole library off. Bad values stop the application at startup and name the
 property.
+
+### The in-progress lease
+
+While a request runs, its key is held by an "in progress" record that lives for `idempotency.in-progress-lease`
+(1 minute by default, or the endpoint's TTL if that is shorter), not for the whole TTL. When the request finishes, the
+saved response is written with the full TTL. So if the application crashes mid-request, the key frees itself after the
+lease and a retry runs, instead of getting `409` for the rest of the day.
+
+Set the lease longer than your slowest `@Idempotent` request. If a request is still running when its lease ends, a retry
+can run the handler a second time, and the first request's response is not saved.
 
 ### Circuit breaker
 
@@ -204,18 +235,18 @@ Please read these before relying on the library.
 - **Async handlers are refused at startup.** An `@Idempotent` method that returns `Callable`, `DeferredResult`,
   `CompletionStage`, a reactive type, an emitter or `StreamingResponseBody` stops the application with a message naming
   the method. Its answer does not exist when the method returns, so it cannot be saved.
-- **Request bodies over 2 KB are rejected** (`413`) on `@Idempotent` endpoints, because the body is read into memory to
-  fingerprint it. Endpoints without the annotation receive large and chunked bodies unchanged.
+- **Request bodies over 64 KB are rejected** (`413`) on `@Idempotent` endpoints, because the body is read into memory
+  to fingerprint it. Raise `idempotency.max-request-body-bytes` if you need more. Endpoints without the annotation receive large and chunked bodies unchanged.
 - **Large and binary responses are not replayed.** They are delivered normally, but a retry runs the code again (see
   above).
-- **A crash mid-request** leaves the key marked as running until its TTL ends, so retries get `409` until then. Use a
-  TTL that matches how long you can live with that.
+- **A crash mid-request** leaves the key marked as running until the in-progress lease ends (1 minute by default), so
+  retries get `409` until then.
 - **Only `POST`, `PUT` and `PATCH` bodies are fingerprinted.** Other methods are fingerprinted on method, path and query.
 - **Functional endpoints** (`RouterFunction`) are not covered; only annotated controllers are.
 - **Method security does not run again** when a response is replayed. Put access checks in a filter or interceptor.
-- **If a record's TTL ends while the first request is still running,** a retry can run the handler a second time. Choose
-  a TTL much longer than your slowest request. (A late finisher can no longer overwrite or delete the newer request's
-  record.)
+- **If the in-progress lease ends while the first request is still running,** a retry can run the handler a second
+  time. Set `idempotency.in-progress-lease` longer than your slowest request. (A late finisher cannot overwrite or
+  delete the newer request's record.)
 - **There is no limit on how many keys one caller can create.** Rate-limit at the edge.
 - Redis is the only store so far.
 

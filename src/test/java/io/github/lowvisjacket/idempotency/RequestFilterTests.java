@@ -196,4 +196,23 @@ class RequestFilterTests {
 
         assertEquals("controller blew up", thrown.getMessage());
     }
+
+    @Test
+    void theCapIsConfigurable() throws Exception {
+        RequestFilter small = new RequestFilter(10);
+        MockHttpServletRequest declared = request("POST", "x".repeat(11));
+        small.doFilter(declared, new MockHttpServletResponse(), new MockFilterChain());
+        assertEquals(Boolean.TRUE, declared.getAttribute(IdempotencyDefaults.BODY_EXCEEDS_CAP_ATTRIBUTE));
+
+        MockHttpServletRequest fits = request("POST", "x".repeat(10));
+        MockFilterChain chain = new MockFilterChain();
+        small.doFilter(fits, new MockHttpServletResponse(), chain);
+        assertNull(fits.getAttribute(IdempotencyDefaults.BODY_EXCEEDS_CAP_ATTRIBUTE));
+        assertEquals(10, ((RequestWrapper) chain.getRequest()).getSavedBody().length);
+    }
+
+    @Test
+    void aNegativeCapIsRejected() {
+        assertThrows(IllegalArgumentException.class, () -> new RequestFilter(-1));
+    }
 }

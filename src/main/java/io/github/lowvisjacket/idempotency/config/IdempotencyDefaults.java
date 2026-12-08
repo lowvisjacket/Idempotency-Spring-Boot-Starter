@@ -12,8 +12,11 @@ public final class IdempotencyDefaults {
     private IdempotencyDefaults() {
     }
 
-    /** Largest request body (in bytes) the library will buffer for fingerprinting. */
-    public static final int MAX_BODY_SIZE_BYTES = 2 * 1024;
+    /**
+     * Default for {@code idempotency.max-request-body-bytes}: the largest request body (in bytes) the library will
+     * buffer for fingerprinting. A bigger body on an {@code @Idempotent} endpoint is refused with 413.
+     */
+    public static final int MAX_BODY_SIZE_BYTES = 64 * 1024;
 
     /** Longest idempotency key (in characters) a client may send. */
     public static final int MAX_KEY_LENGTH = 255;
@@ -86,6 +89,14 @@ public final class IdempotencyDefaults {
 
     /** Default time a stored record is kept, in the same text format @Idempotent(ttl = ...) accepts. */
     public static final String DEFAULT_TTL = "24h";
+
+    /**
+     * Default for {@code idempotency.in-progress-lease}: how long a {@code PENDING} record lives in the store while
+     * its request runs. Kept short and separate from the TTL, so a request that crashed (and so never completed or
+     * released its claim) blocks its key with 409s for at most this long, not for the whole TTL. When the request
+     * finishes, the saved response is written with the full TTL.
+     */
+    public static final Duration IN_PROGRESS_LEASE = Duration.ofMinutes(1);
 
     /** Longest time a stored record may be kept. A TTL above this is rejected. */
     public static final Duration MAX_TTL = Duration.ofDays(365);

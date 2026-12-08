@@ -41,6 +41,22 @@ public class RequestFilter extends OncePerRequestFilter {
     /** Methods whose request bodies are buffered. Everything else is passed through untouched. */
     private static final Set<String> WRAPPED_ALLOWED_METHODS = Set.of("PATCH", "POST", "PUT");
 
+    private final int maxBodyBytes;
+
+    /** Uses {@link IdempotencyDefaults#MAX_BODY_SIZE_BYTES} as the cap. */
+    public RequestFilter() {
+        this(IdempotencyDefaults.MAX_BODY_SIZE_BYTES);
+    }
+
+    /**
+     * @param maxBodyBytes the largest body buffered, zero or more ({@code idempotency.max-request-body-bytes})
+     * @throws IllegalArgumentException if negative
+     */
+    public RequestFilter(int maxBodyBytes) {
+        if (maxBodyBytes < 0) throw new IllegalArgumentException("maxBodyBytes must not be negative: " + maxBodyBytes);
+        this.maxBodyBytes = maxBodyBytes;
+    }
+
     /**
      * Applies the rules described on the class to a single request.
      *
@@ -60,13 +76,13 @@ public class RequestFilter extends OncePerRequestFilter {
             return;
         }
 
-        if (request.getContentLengthLong() > IdempotencyDefaults.MAX_BODY_SIZE_BYTES) {
+        if (request.getContentLengthLong() > maxBodyBytes) {
             request.setAttribute(IdempotencyDefaults.BODY_EXCEEDS_CAP_ATTRIBUTE, Boolean.TRUE);
             filterChain.doFilter(request, response);
             return;
         }
 
-        RequestWrapper wrapper = RequestWrapper.capture(request);
+        RequestWrapper wrapper = RequestWrapper.capture(request, maxBodyBytes);
         if (wrapper.exceedsCap()) {
             wrapper.setAttribute(IdempotencyDefaults.BODY_EXCEEDS_CAP_ATTRIBUTE, Boolean.TRUE);
         }

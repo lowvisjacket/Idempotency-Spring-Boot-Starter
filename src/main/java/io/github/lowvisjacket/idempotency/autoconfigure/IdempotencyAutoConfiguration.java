@@ -95,8 +95,10 @@ public class IdempotencyAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public IdempotencyInterceptor idempotencyInterceptor(IdempotencyStore store, Fingerprint fingerprint,
-                                                         ProblemResponseWriter writer, CallerScope callerScope) {
-        return new IdempotencyInterceptor(store, fingerprint, writer, callerScope);
+                                                         ProblemResponseWriter writer, CallerScope callerScope,
+                                                         IdempotencyProperties properties) {
+        return new IdempotencyInterceptor(store, fingerprint, writer, callerScope,
+                properties.getMaxRequestBodyBytes(), properties.getInProgressLease());
     }
 
     /**
@@ -105,8 +107,9 @@ public class IdempotencyAutoConfiguration {
      * @return a registration for all URLs, running at {@code IdempotencyDefaults.REQUEST_FILTER_ORDER}
      */
     @Bean
-    public FilterRegistrationBean<RequestFilter> requestFilterRegistration() {
-        FilterRegistrationBean<RequestFilter> filterRegistrationBean = new FilterRegistrationBean<RequestFilter>(new RequestFilter());
+    public FilterRegistrationBean<RequestFilter> requestFilterRegistration(IdempotencyProperties properties) {
+        FilterRegistrationBean<RequestFilter> filterRegistrationBean =
+                new FilterRegistrationBean<RequestFilter>(new RequestFilter(properties.getMaxRequestBodyBytes()));
         filterRegistrationBean.setOrder(IdempotencyDefaults.REQUEST_FILTER_ORDER);
         return filterRegistrationBean;
     }

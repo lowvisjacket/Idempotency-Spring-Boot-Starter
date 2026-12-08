@@ -270,7 +270,7 @@ class IdempotencyEndToEndTests {
 
     @Test
     void aRequestBodyOverTheCapIsRefusedWith413() throws Exception {
-        MvcResult result = send(order(newKey(), "x".repeat(3000)));
+        MvcResult result = send(order(newKey(), "x".repeat(io.github.lowvisjacket.idempotency.config.IdempotencyDefaults.MAX_BODY_SIZE_BYTES + 1)));
         assertEquals(413, result.getResponse().getStatus());
         assertEquals(0, api.orders.get());
     }

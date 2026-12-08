@@ -46,9 +46,12 @@ import java.util.*;
  *   <li><b>Fingerprint.</b> Hash the request with {@link Fingerprint}. If the request is not already a
  *       {@link io.github.lowvisjacket.idempotency.fingerprint.RequestWrapper} (the filter only wraps POST, PUT and
  *       PATCH), wrap it here; those methods carry no body, so nothing is lost for the controller.</li>
- *   <li><b>Claim.</b> Try {@link IdempotencyStore#claim} with a {@code PENDING} record (fingerprint, TTL from the
- *       annotation, no response yet). If it wins (first try or the retry below), hand the record over and
- *       return {@code true} so the controller runs: set the claimed record as the request attribute
+ *   <li><b>Claim.</b> Try {@link IdempotencyStore#claim} with a {@code PENDING} record (fingerprint, owner token,
+ *       no response yet). Its TTL is the <em>in-progress lease</em> ({@code idempotency.in-progress-lease}, or the
+ *       annotation's TTL if that is shorter), so a request that crashes frees its key after the lease rather than
+ *       after the whole TTL. If it wins (first try or the retry below), hand over a copy with the annotation's TTL
+ *       (completion saves the response with it) and
+ *       return {@code true} so the controller runs: set that copy as the request attribute
  *       {@link io.github.lowvisjacket.idempotency.config.IdempotencyDefaults#CLAIM_ATTRIBUTE}, and call
  *       {@link CapturingResponse#startCapturing()} on the response (found with
  *       {@code WebUtils.getNativeResponse}, because another filter may have wrapped it). If there is no
@@ -90,6 +93,8 @@ public class IdempotencyInterceptor implements HandlerInterceptor {
     private final Fingerprint fingerprint;
     private final ProblemResponseWriter writer;
     private final CallerScope callerScope;
+    private final int maxRequestBodyBytes;
+    private final Duration inProgressLease;
 
     /**
      * @param store       where records are claimed, read and kept
@@ -107,10 +112,30 @@ public class IdempotencyInterceptor implements HandlerInterceptor {
      */
     public IdempotencyInterceptor(IdempotencyStore store, Fingerprint fingerprint, ProblemResponseWriter writer,
                                   CallerScope callerScope) {
+        this(store, fingerprint, writer, callerScope, IdempotencyDefaults.MAX_BODY_SIZE_BYTES,
+                IdempotencyDefaults.IN_PROGRESS_LEASE);
+    }
+
+    /**
+     * @param maxRequestBodyBytes the request body cap, named in the 413 detail (the filter enforces it)
+     * @param inProgressLease     how long a {@code PENDING} claim lives in the store before it expires on its own, so
+     *                            a request that crashed frees its key after this long instead of after the whole TTL
+     * @throws NullPointerException     if any object argument is null
+     * @throws IllegalArgumentException if {@code maxRequestBodyBytes} is negative or the lease is not positive
+     */
+    public IdempotencyInterceptor(IdempotencyStore store, Fingerprint fingerprint, ProblemResponseWriter writer,
+                                  CallerScope callerScope, int maxRequestBodyBytes, Duration inProgressLease) {
         this.callerScope = Objects.requireNonNull(callerScope, "callerScope");
         this.store = Objects.requireNonNull(store, "store");
         this.fingerprint = Objects.requireNonNull(fingerprint, "fingerprint");
         this.writer = Objects.requireNonNull(writer, "writer");
+        Objects.requireNonNull(inProgressLease, "inProgressLease");
+        if (maxRequestBodyBytes < 0) throw new IllegalArgumentException("maxRequestBodyBytes must not be negative");
+        if (inProgressLease.isZero() || inProgressLease.isNegative()) {
+            throw new IllegalArgumentException("inProgressLease must be longer than zero");
+        }
+        this.maxRequestBodyBytes = maxRequestBodyBytes;
+        this.inProgressLease = inProgressLease;
     }
 
     /**
@@ -163,19 +188,25 @@ public class IdempotencyInterceptor implements HandlerInterceptor {
             return refuseBodyTooLarge(response);
         }
 
-        IdempotencyRecord claimRecord = new IdempotencyRecord(storedKey, hash, null, null, 0, ttl);
-        claimRecord.setOwner(UUID.randomUUID().toString());
+        // The PENDING record lives only for the lease (never longer than the TTL), so a crash frees the key quickly.
+        // The record handed to the response filter carries the full TTL, which completion writes with the response.
+        String owner = UUID.randomUUID().toString();
+        Duration lease = inProgressLease.compareTo(ttl) < 0 ? inProgressLease : ttl;
+        IdempotencyRecord claimRecord = new IdempotencyRecord(storedKey, hash, null, null, 0, lease);
+        claimRecord.setOwner(owner);
+        IdempotencyRecord handedOver = new IdempotencyRecord(storedKey, hash, null, null, 0, ttl);
+        handedOver.setOwner(owner);
         IdempotencyRecord existing;
         try {
             if (store.claim(claimRecord)) {
-                handOver(request, response, claimRecord);
+                handOver(request, response, handedOver);
                 return true;
             }
 
             Optional<IdempotencyRecord> found = store.find(storedKey);
             if (found.isEmpty()) {
                 if (store.claim(claimRecord)) {
-                    handOver(request, response, claimRecord);
+                    handOver(request, response, handedOver);
                     return true;
                 }
                 return refuseInProgress(response);
@@ -250,7 +281,7 @@ public class IdempotencyInterceptor implements HandlerInterceptor {
 
     private boolean refuseBodyTooLarge(HttpServletResponse response) throws IOException {
         writer.write(response, ProblemType.BODY_TOO_LARGE,
-                "The request body must be at most " + IdempotencyDefaults.MAX_BODY_SIZE_BYTES + " bytes");
+                "The request body must be at most " + maxRequestBodyBytes + " bytes");
         return false;
     }
 

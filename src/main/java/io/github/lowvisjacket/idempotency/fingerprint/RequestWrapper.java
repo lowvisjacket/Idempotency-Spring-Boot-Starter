@@ -20,7 +20,8 @@ import java.nio.charset.UnsupportedCharsetException;
 /**
  * Reads the start of the request body once, up front, so the fingerprint and the controller can both see it.
  *
- * <p><b>Memory is bounded.</b> At most {@link IdempotencyDefaults#MAX_BODY_SIZE_BYTES} + 1 bytes are ever read into
+ * <p><b>Memory is bounded.</b> At most the cap ({@code idempotency.max-request-body-bytes}, by default
+ * {@link IdempotencyDefaults#MAX_BODY_SIZE_BYTES}) + 1 bytes are ever read into
  * memory, whatever the client sends and whether or not the body has a declared length. A body that fits is kept in
  * full and can be read any number of times. A body that does not fit cannot be fingerprinted; the wrapper then
  * hands the controller the bytes already read followed by the rest of the original stream, so an endpoint that is
@@ -52,9 +53,22 @@ public class RequestWrapper extends HttpServletRequestWrapper {
      *                              most one byte more than the cap has been read by then.
      */
     public RequestWrapper(HttpServletRequest request) throws IOException, FingerprintException {
+        this(request, IdempotencyDefaults.MAX_BODY_SIZE_BYTES);
+    }
+
+    /**
+     * Reads the whole body, which must fit in {@code maxBodyBytes}.
+     *
+     * @param request      the request to wrap
+     * @param maxBodyBytes the cap, zero or more
+     * @throws FingerprintException     if the body is longer than the cap (at most one byte more has been read)
+     * @throws IllegalArgumentException if {@code maxBodyBytes} is negative
+     */
+    public RequestWrapper(HttpServletRequest request, int maxBodyBytes) throws IOException, FingerprintException {
         super(request);
-        this.savedBody = request.getInputStream().readNBytes(IdempotencyDefaults.MAX_BODY_SIZE_BYTES + 1);
-        if (savedBody.length > IdempotencyDefaults.MAX_BODY_SIZE_BYTES) throw new FingerprintException("Body too large");
+        checkCap(maxBodyBytes);
+        this.savedBody = request.getInputStream().readNBytes(readLimit(maxBodyBytes));
+        if (savedBody.length > maxBodyBytes) throw new FingerprintException("Body too large");
         this.exceedsCap = false;
         this.remainder = null;
         this.formParameters = "";
@@ -77,15 +91,33 @@ public class RequestWrapper extends HttpServletRequestWrapper {
      * {@code @Idempotent} endpoint.
      */
     public static RequestWrapper capture(HttpServletRequest request) throws IOException {
+        return capture(request, IdempotencyDefaults.MAX_BODY_SIZE_BYTES);
+    }
+
+    /**
+     * As {@link #capture(HttpServletRequest)}, with the given cap.
+     *
+     * @throws IllegalArgumentException if {@code maxBodyBytes} is negative
+     */
+    public static RequestWrapper capture(HttpServletRequest request, int maxBodyBytes) throws IOException {
+        checkCap(maxBodyBytes);
         // A form body is turned into parameters by the container (POST) or by Spring's FormContentFilter (PUT, PATCH),
         // which consume the stream. Ask for the parameters first, so they are parsed from the intact body and stay
         // available to @RequestParam, and fingerprint them from the parameter map.
         String form = isForm(request) ? canonicalForm(request.getParameterMap()) : "";
         ServletInputStream in = request.getInputStream();
-        byte[] head = in.readNBytes(IdempotencyDefaults.MAX_BODY_SIZE_BYTES + 1);
-        boolean exceeds = head.length > IdempotencyDefaults.MAX_BODY_SIZE_BYTES
-                || form.length() > IdempotencyDefaults.MAX_BODY_SIZE_BYTES;
+        byte[] head = in.readNBytes(readLimit(maxBodyBytes));
+        boolean exceeds = head.length > maxBodyBytes || form.length() > maxBodyBytes;
         return new RequestWrapper(request, head, exceeds, exceeds ? in : null, form);
+    }
+
+    private static void checkCap(int maxBodyBytes) {
+        if (maxBodyBytes < 0) throw new IllegalArgumentException("maxBodyBytes must not be negative: " + maxBodyBytes);
+    }
+
+    /** One byte past the cap, so a body that is too long can be told apart from one that just fits. */
+    private static int readLimit(int maxBodyBytes) {
+        return maxBodyBytes == Integer.MAX_VALUE ? maxBodyBytes : maxBodyBytes + 1;
     }
 
     private static boolean isForm(HttpServletRequest request) {

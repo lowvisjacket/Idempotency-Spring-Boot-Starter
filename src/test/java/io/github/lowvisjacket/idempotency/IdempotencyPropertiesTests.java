@@ -39,6 +39,29 @@ class IdempotencyPropertiesTests {
         IdempotencyProperties p = bind(Map.of());
         assertTrue(p.isEnabled());
         assertEquals(IdempotencyDefaults.MAX_RESPONSE_SIZE_BYTES, p.getMaxResponseBodyBytes());
+        assertEquals(64 * 1024, p.getMaxRequestBodyBytes());
+        assertEquals(java.time.Duration.ofMinutes(1), p.getInProgressLease());
+    }
+
+    @Test
+    void maxRequestBodyBytesCanBeChanged() {
+        assertEquals(1_000_000, bind(Map.of("idempotency.max-request-body-bytes", "1000000")).getMaxRequestBodyBytes());
+    }
+
+    @Test
+    void negativeMaxRequestBodyBytesIsRefused() {
+        assertThrows(BindException.class, () -> bind(Map.of("idempotency.max-request-body-bytes", "-1")));
+    }
+
+    @Test
+    void inProgressLeaseCanBeChanged() {
+        assertEquals(java.time.Duration.ofSeconds(30), bind(Map.of("idempotency.in-progress-lease", "30s")).getInProgressLease());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0s", "-5s"})
+    void aLeaseThatIsNotPositiveIsRefused(String value) {
+        assertThrows(BindException.class, () -> bind(Map.of("idempotency.in-progress-lease", value)));
     }
 
     @Test

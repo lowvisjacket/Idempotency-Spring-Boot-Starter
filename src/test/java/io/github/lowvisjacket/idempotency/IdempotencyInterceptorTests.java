@@ -469,30 +469,77 @@ class IdempotencyInterceptorTests {
         assertEquals(storedKey(null, "k1"), record.getKey());
         assertEquals(Status.PENDING, record.getStatus());
         assertEquals(fingerprintOf(validPost("k1")), record.getFingerprint());
-        assertEquals(Duration.ofHours(24), record.getTtl(), "default ttl");
+        assertEquals(IdempotencyDefaults.IN_PROGRESS_LEASE, record.getTtl(),
+                "the pending claim lives only for the in-progress lease, not the whole ttl");
         assertNull(record.getBody(), "no response exists yet");
         assertEquals(0, record.getHttpStatus());
     }
 
     @Test
     void theTtlComesFromTheAnnotation() throws Exception {
-        run(validPost("k1"), new MockHttpServletResponse(), handler(new Controller(), "shortTtl"));
+        MockHttpServletRequest request = validPost("k1");
+        run(request, new MockHttpServletResponse(), handler(new Controller(), "shortTtl"));
 
-        assertEquals(Duration.ofSeconds(90), store.claimed.get(0).getTtl());
+        assertEquals(Duration.ofSeconds(90), claimAttribute(request).getTtl());
     }
 
     @Test
     void aClassLevelAnnotationAppliesToItsMethods() throws Exception {
-        assertTrue(run(validPost("k1"), new MockHttpServletResponse(), handler(new ClassLevelController(), "inherited")));
+        MockHttpServletRequest request = validPost("k1");
+        assertTrue(run(request, new MockHttpServletResponse(), handler(new ClassLevelController(), "inherited")));
 
-        assertEquals(Duration.ofDays(2), store.claimed.get(0).getTtl());
+        assertEquals(Duration.ofDays(2), claimAttribute(request).getTtl());
     }
 
     @Test
     void aMethodLevelAnnotationBeatsTheClassLevelOne() throws Exception {
-        assertTrue(run(validPost("k1"), new MockHttpServletResponse(), handler(new ClassLevelController(), "override")));
+        MockHttpServletRequest request = validPost("k1");
+        assertTrue(run(request, new MockHttpServletResponse(), handler(new ClassLevelController(), "override")));
 
-        assertEquals(Duration.ofHours(1), store.claimed.get(0).getTtl());
+        assertEquals(Duration.ofHours(1), claimAttribute(request).getTtl());
+    }
+
+    private IdempotencyInterceptor withLease(Duration lease) {
+        return new IdempotencyInterceptor(store, fingerprint, new ProblemResponseWriter(mapper),
+                new io.github.lowvisjacket.idempotency.web.CallerScope(), IdempotencyDefaults.MAX_BODY_SIZE_BYTES, lease);
+    }
+
+    @Test
+    void theLeaseIsConfigurableAndTheHandedOverRecordKeepsTheTtl() throws Exception {
+        MockHttpServletRequest request = validPost("k1");
+
+        assertTrue(withLease(Duration.ofSeconds(15)).preHandle(asFilterWould(request), new MockHttpServletResponse(), create()));
+
+        assertEquals(Duration.ofSeconds(15), store.claimed.get(0).getTtl());
+        assertEquals(Duration.ofHours(24), claimAttribute(request).getTtl());
+        assertEquals(store.claimed.get(0).getOwner(), claimAttribute(request).getOwner(),
+                "the handed-over copy must carry the owner, or completion would not be allowed");
+    }
+
+    @Test
+    void aTtlShorterThanTheLeaseCapsTheLease() throws Exception {
+        withLease(Duration.ofMinutes(5)).preHandle(asFilterWould(validPost("k1")), new MockHttpServletResponse(),
+                handler(new Controller(), "shortTtl"));
+
+        assertEquals(Duration.ofSeconds(90), store.claimed.get(0).getTtl(), "a claim never outlives the record's ttl");
+    }
+
+    @Test
+    void anExpiredLeaseFreesTheKeyForARetry() throws Exception {
+        assertTrue(run(validPost("k1"), new MockHttpServletResponse(), create()));
+        store.data.clear(); // the request crashed and its lease ran out
+
+        assertTrue(run(validPost("k1"), new MockHttpServletResponse(), create()), "the retry runs instead of getting 409");
+    }
+
+    @Test
+    void aBadLeaseOrBodyCapIsRejected() {
+        ProblemResponseWriter w = new ProblemResponseWriter(mapper);
+        io.github.lowvisjacket.idempotency.web.CallerScope scope = new io.github.lowvisjacket.idempotency.web.CallerScope();
+        assertThrows(IllegalArgumentException.class, () -> new IdempotencyInterceptor(store, fingerprint, w, scope, 1, Duration.ZERO));
+        assertThrows(IllegalArgumentException.class, () -> new IdempotencyInterceptor(store, fingerprint, w, scope, 1, Duration.ofSeconds(-1)));
+        assertThrows(NullPointerException.class, () -> new IdempotencyInterceptor(store, fingerprint, w, scope, 1, null));
+        assertThrows(IllegalArgumentException.class, () -> new IdempotencyInterceptor(store, fingerprint, w, scope, -1, Duration.ofMinutes(1)));
     }
 
     @Test
