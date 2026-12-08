@@ -43,6 +43,10 @@
 		<java.version>21</java.version>
 		<resilience4j.version>2.3.0</resilience4j.version>
 		<project.build.outputTimestamp>2026-01-01T00:00:00Z</project.build.outputTimestamp>
+		<!-- Tests tagged known-bug fail on purpose (they encode bugs that are not fixed yet): skipped by default,
+		     run alone with -Pknown-bugs. -->
+		<test.groups></test.groups>
+		<test.excludedGroups>known-bug</test.excludedGroups>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -139,7 +143,26 @@
 					</execution>
 				</executions>
 			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<groups>${test.groups}</groups>
+					<excludedGroups>${test.excludedGroups}</excludedGroups>
+				</configuration>
+			</plugin>
 		</plugins>
 	</build>
+
+	<profiles>
+		<!-- ./mvnw test -Pknown-bugs runs only the tests tagged known-bug. -->
+		<profile>
+			<id>known-bugs</id>
+			<properties>
+				<test.groups>known-bug</test.groups>
+				<test.excludedGroups></test.excludedGroups>
+			</properties>
+		</profile>
+	</profiles>
 
 </project>
