@@ -12,8 +12,11 @@ public final class IdempotencyDefaults {
     private IdempotencyDefaults() {
     }
 
-    /** Largest request body (in bytes) the library will buffer for fingerprinting. */
-    public static final int MAX_BODY_SIZE_BYTES = 2 * 1024;
+    /**
+     * Default for {@code idempotency.max-request-body-bytes}: the largest request body (in bytes) the library will
+     * buffer for fingerprinting. A bigger body on an {@code @Idempotent} endpoint is refused with 413.
+     */
+    public static final int MAX_BODY_SIZE_BYTES = 64 * 1024;
 
     /** Longest idempotency key (in characters) a client may send. */
     public static final int MAX_KEY_LENGTH = 255;
@@ -46,9 +49,18 @@ public final class IdempotencyDefaults {
      * it is either private, or wrong for a later request. Content-Type has its own field.
      */
     public static final List<String> REPLAYED_RESPONSE_HEADERS =
-            List.of("Location", "Content-Location", "ETag", "Content-Language");
+            List.of("Location", "Content-Location", "ETag", "Content-Language",
+                    // How a response may be cached. A sensitive response sent with "Cache-Control: no-store" must not
+                    // lose that on replay, or an intermediary may keep a copy of it.
+                    "Cache-Control", "Expires", "Pragma", "Vary");
 
     /** Response header added to every replayed response, with the value {@code true}, so clients can tell a replay from a first run. */
+    /**
+     * Statuses that say "not now" or "not you" rather than "this is the outcome of your request". They are never
+     * saved: a retry must be judged afresh, not told for the whole TTL that the caller is forbidden or throttled.
+     */
+    public static final java.util.Set<Integer> NEVER_SAVED_STATUSES = java.util.Set.of(401, 403, 407, 408, 425, 429);
+
     public static final String REPLAY_HEADER = "Idempotency-Replayed";
 
     /**
@@ -77,6 +89,14 @@ public final class IdempotencyDefaults {
 
     /** Default time a stored record is kept, in the same text format @Idempotent(ttl = ...) accepts. */
     public static final String DEFAULT_TTL = "24h";
+
+    /**
+     * Default for {@code idempotency.in-progress-lease}: how long a {@code PENDING} record lives in the store while
+     * its request runs. Kept short and separate from the TTL, so a request that crashed (and so never completed or
+     * released its claim) blocks its key with 409s for at most this long, not for the whole TTL. When the request
+     * finishes, the saved response is written with the full TTL.
+     */
+    public static final Duration IN_PROGRESS_LEASE = Duration.ofMinutes(1);
 
     /** Longest time a stored record may be kept. A TTL above this is rejected. */
     public static final Duration MAX_TTL = Duration.ofDays(365);
