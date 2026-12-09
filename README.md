@@ -249,7 +249,7 @@ Please read these before relying on the library.
   delete the newer request's record.)
 - **There is no limit on how many keys one caller can create.** Rate-limit at the edge.
 - Redis is the only store so far.
-- **Note: There are known issues with double execution, and details can be found in the issues tab. These issues are expected to be resolved before the first stable release.
+- **Note:** There are known issues with double execution, and details can be found in the Issues tab. These are expected to be resolved before the first stable release. 
 
 ## Building
 
