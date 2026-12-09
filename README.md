@@ -25,7 +25,7 @@ Idempotency-Key: abc123             Idempotency-Key: abc123             Idempote
 ```
 
 > **Status: early (0.x).** The behaviour below is implemented and tested, but settings and APIs may still change
-> before 1.0. The library is not published to Maven Central or any other repository: you build it from source.
+> before 1.0. The library is not published to Maven Central or any other repository: you build it from source. Please wait until the first stable release (1.x.x) before using this library in a production enviroment.
 
 ## Requirements
 
