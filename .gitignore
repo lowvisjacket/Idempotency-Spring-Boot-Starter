@@ -37,3 +37,4 @@ build/
 !README.md
 docs/
 scratch*
+.claude/
