@@ -133,15 +133,33 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
             chain.doFilter(request, wrapper);
         } catch (IOException | ServletException | RuntimeException | Error e) {
             IdempotencyRecord claim = claimOf(request);
-            if (claim != null) {
-                deleteQuietly(claim);
+            if (claim == null) throw e;
+            if (replayServerErrors) {
+                IdempotencyRecord record = new IdempotencyRecord(
+                        claim.getKey(),
+                        claim.getFingerprint(),
+                        null,
+                       null,
+                        500,
+                        claim.getTtl()
+                );
+                record.setStatus(Status.COMPLETED);
+                record.setReplayable(true);
+                record.setOwner(claim.getOwner());
+                try {
+                    store.complete(record);
+                } catch (Exception ex) {
+                    log.warn(ex.getMessage(), ex);
+                }
+            } else {
+                if (claim != null) deleteQuietly(claim);
             }
             throw e;
         }
 
         IdempotencyRecord claim = claimOf(request);
         if (claim != null && request.isAsyncStarted()) {
-            // A handler the startup check could not recognise (it is declared to return Object, or starts async by
+            // A handler the startup check could not recognize (it is declared to return Object, or starts async by
             // itself) completes later, outside this filter, so the response can never be saved. Leaving the record
             // PENDING would lock the key out until its lease ends; release it instead and say so.
             log.warn("An @Idempotent handler started asynchronous processing, which is not supported; the idempotency "

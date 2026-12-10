@@ -52,13 +52,6 @@ class ServerErrorReplayTests {
         return post(path).header("Idempotency-Key", key).contentType(MediaType.APPLICATION_JSON).content(BODY);
     }
 
-    /**
-     * Known bug: the README says this setting saves 5xx responses, but a handler that <em>throws</em> (case 3 of
-     * {@link DoubleExecutionTests}) never produces a response the filter can save, so the key is still released and
-     * the retry runs the handler again. Fix: treat an escaped exception as a 500 under this policy, or say in the
-     * README that the setting only covers 5xx responses the handler returns.
-     */
-    @Tag("known-bug")
     @Test
     void aHandlerThatThrowsRunsOnceAndTheRetryGetsTheSaved500() throws Exception {
         String key = UUID.randomUUID().toString();
