@@ -170,8 +170,12 @@ The key is **released**, so a retry runs the controller again, when:
 - the status is `5xx`, or the controller threw an exception (a failure should be retried, not replayed). Set
   `idempotency.on-server-error=replay` to save these instead: a `5xx` response is replayed as it was, and an exception
   is saved as a `500` with no body;
-- the status is `401`, `403`, `407`, `408`, `425` or `429` (the request was refused or not processed, and a retry may
-  well succeed).
+- the status is `401`, `403` or `407` (the request was refused, and a retry may well succeed). Your own
+  authentication filters and interceptors run before the library and never claim a key, so this only concerns refusals
+  from the controller itself. If a controller can do its work and then refuse, set
+  `idempotency.on-refusal-status=replay` to save these like any other response;
+- the status is `408`, `425` or `429` (the client is told to try again later). These are released whatever the
+  settings: replaying one would turn "try again later" into "never" for the whole TTL.
 
 The key is **blocked**, so a retry gets `409 response-not-replayable` and the controller does not run again, when the
 controller finished but its response cannot be stored:
@@ -209,6 +213,8 @@ idempotency.anonymous-access=shared
 idempotency.on-unreplayable-response=block
 # release | replay
 idempotency.on-server-error=release
+# release | replay (401, 403 and 407 only; 408, 425 and 429 are always released)
+idempotency.on-refusal-status=release
 
 idempotency.circuit-breaker.enabled=true
 idempotency.circuit-breaker.sliding-window-size=20

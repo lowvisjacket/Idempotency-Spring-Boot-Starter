@@ -14,6 +14,14 @@
   spans the upgrade will not find the first request's record and runs the controller again; deploy at a quiet time if
   that matters. Callers identified by the servlet principal are not affected.
 
+### Added
+
+- `idempotency.on-refusal-status=replay` saves and replays a `401`, `403` or `407` from the controller, so a handler
+  that did its work and then refused does not run again. The default (`release`) keeps the 0.1.0 behaviour. `408`,
+  `425` and `429` are always released, since they tell the client to try again later.
+- `IdempotencyDefaults.REFUSAL_STATUSES` and `RETRY_LATER_STATUSES`. `NEVER_SAVED_STATUSES` is deprecated: with the
+  new setting, refusals are not always "never saved".
+
 ### Fixed
 
 - A failure of the store **while saving a response** no longer makes the retry run the controller again. The save is

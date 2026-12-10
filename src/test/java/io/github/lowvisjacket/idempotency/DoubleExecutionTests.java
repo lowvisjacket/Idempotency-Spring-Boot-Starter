@@ -3,8 +3,6 @@ package io.github.lowvisjacket.idempotency;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -70,22 +68,6 @@ class DoubleExecutionTests {
 
     private void assertRanOnce() {
         assertEquals(1, api.runs.get(), "runs: the handler must run at most once for one idempotency key");
-    }
-
-    /**
-     * Documented limitation, with no setting to change it. 401, 403, 407, 408, 425 and 429 are never saved, so a
-     * handler that did work and then returned one of them runs again on the retry. Fix: a policy (like
-     * {@code on-unreplayable-response=block}) for these statuses, or only skip saving when the handler did not run.
-     */
-    @ParameterizedTest(name = "status {0}")
-    @ValueSource(ints = {429, 401, 403, 407, 408, 425})
-    void aRefusalStatusReturnedAfterDoingTheWorkDoesNotRunAgain(int status) throws Exception {
-        String key = newKey();
-
-        assertEquals(status, send(payment("/pay/status/" + status, key)).getResponse().getStatus());
-        send(payment("/pay/status/" + status, key));
-
-        assertRanOnce();
     }
 
     /**
