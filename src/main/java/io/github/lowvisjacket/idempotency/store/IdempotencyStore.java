@@ -54,6 +54,27 @@ public interface IdempotencyStore {
         return delete(key);
     }
 
+    /**
+     * Extends a {@code PENDING} claim's expiry to {@code lease} from now, but only while the request holding
+     * {@code owner} still owns it and it is still {@code PENDING}. The interceptor calls this every so often while a
+     * handler runs (a heartbeat), so a handler that runs longer than the in-progress lease keeps its claim, while a
+     * crashed process stops extending it and the key frees itself after the lease.
+     *
+     * <p>A completed record must never be extended: that would cut its TTL down to the lease.
+     *
+     * <p>The default returns false ("not supported"), so a store written before this method existed keeps working: the
+     * heartbeat stops at its first beat and a long handler can lose its claim, as before.
+     *
+     * @param key   the stored key
+     * @param owner the owner token from the claimed record
+     * @param lease the new time to live, from now
+     * @return true if the claim was extended; false if it is gone, belongs to another request, is completed, or the
+     *         store cannot extend
+     */
+    default boolean extend(String key, String owner, Duration lease) {
+        return false;
+    }
+
     /** Whether a record is currently stored under the key. */
     boolean exists(String key);
 

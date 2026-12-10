@@ -19,11 +19,17 @@
 - `idempotency.on-refusal-status=replay` saves and replays a `401`, `403` or `407` from the controller, so a handler
   that did its work and then refused does not run again. The default (`release`) keeps the 0.1.0 behaviour. `408`,
   `425` and `429` are always released, since they tell the client to try again later.
+- `IdempotencyStore.extend(key, owner, lease)`, used by the lease heartbeat. It has a default that returns false, so
+  existing custom stores still compile, but they should implement it: without it, a request that outlives the lease
+  can still run twice.
 - `IdempotencyDefaults.REFUSAL_STATUSES` and `RETRY_LATER_STATUSES`. `NEVER_SAVED_STATUSES` is deprecated: with the
   new setting, refusals are not always "never saved".
 
 ### Fixed
 
+- A handler that runs **longer than the in-progress lease** no longer runs twice. While it runs, its claim is extended
+  every third of the lease (a heartbeat, on the same background thread as the save retries), so a retry keeps getting
+  `409` until it finishes. A crashed process stops extending, so its key still frees itself after one lease.
 - A failure of the store **while saving a response** no longer makes the retry run the controller again. The save is
   retried inline, then in the background (on one daemon thread, `idempotency-save-retry`) until the in-progress lease
   would have ended. Before, it was tried once, and the claim expired with the lease.

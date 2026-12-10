@@ -37,6 +37,19 @@ public class RedisIdempotencyStore implements IdempotencyStore {
             return 1
             """, Long.class);
 
+    /**
+     * Sets the expiry to ARGV[2] ms only if the stored record's {@code owner} equals ARGV[1] and it is still
+     * {@code PENDING}, so a heartbeat that runs late can never shorten a completed record's TTL.
+     */
+    private static final DefaultRedisScript<Long> EXTEND_IF_OWNER_AND_PENDING = new DefaultRedisScript<>("""
+            local v = redis.call('GET', KEYS[1])
+            if not v then return 0 end
+            local ok, rec = pcall(cjson.decode, v)
+            if not ok or type(rec) ~= 'table' or rec['owner'] ~= ARGV[1] or rec['status'] ~= 'PENDING' then return 0 end
+            redis.call('PEXPIRE', KEYS[1], ARGV[2])
+            return 1
+            """, Long.class);
+
     private final StringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper;
 
@@ -98,6 +111,14 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         return Long.valueOf(1).equals(redisTemplate.execute(DELETE_IF_OWNER, List.of(key), owner));
     }
 
+    /** Extends only an owned, still {@code PENDING} claim; with no owner there is nothing safe to check, so false. */
+    @Override
+    public boolean extend(String key, String owner, Duration lease) {
+        if (owner == null) return false;
+        return Long.valueOf(1).equals(redisTemplate.execute(EXTEND_IF_OWNER_AND_PENDING, List.of(key), owner,
+                Long.toString(lease.toMillis())));
+    }
+
     @Override
     public boolean exists(String key) {
         return Boolean.TRUE.equals(redisTemplate.hasKey(key));
@@ -117,4 +138,6 @@ public class RedisIdempotencyStore implements IdempotencyStore {
     private IdempotencyRecord deserialize(String json) {
         return objectMapper.readValue(json, IdempotencyRecord.class);
     }
+
+
 }

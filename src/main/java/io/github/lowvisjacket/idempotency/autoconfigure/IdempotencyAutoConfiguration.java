@@ -42,7 +42,8 @@ import java.util.concurrent.ScheduledExecutorService;
  *   <li>a {@link WebMvcConfigurer} that adds the interceptor to Spring MVC for every path. The interceptor itself
  *       ignores endpoints without {@code @Idempotent}.</li>
  *   <li>one daemon thread ({@code idempotency-save-retry}) on which the response filter retries a save that failed
- *       while the request was answered. It is internal and cannot be replaced.</li>
+ *       while the request was answered, and the interceptor extends the in-progress lease of a running handler. It is
+ *       internal and cannot be replaced.</li>
  * </ul>
  *
  * <p>When it switches itself off (no error, simply no beans):
@@ -105,9 +106,10 @@ public class IdempotencyAutoConfiguration {
     @ConditionalOnMissingBean
     public IdempotencyInterceptor idempotencyInterceptor(IdempotencyStore store, Fingerprint fingerprint,
                                                          ProblemResponseWriter writer, CallerScope callerScope,
-                                                         IdempotencyProperties properties) {
+                                                         IdempotencyProperties properties,
+                                                         SaveRetryScheduler saveRetries) {
         return new IdempotencyInterceptor(store, fingerprint, writer, callerScope,
-                properties.getMaxRequestBodyBytes(), properties.getInProgressLease());
+                properties.getMaxRequestBodyBytes(), properties.getInProgressLease(), saveRetries.executor());
     }
 
     /**
@@ -124,7 +126,8 @@ public class IdempotencyAutoConfiguration {
     }
 
     /**
-     * The thread that retries saving a response after the store failed while the request was answered. It is wrapped
+     * The thread that retries saving a response after the store failed while the request was answered, and that runs
+     * the in-progress lease heartbeats of running handlers. Both are short and rare, so one thread serves. It is wrapped
      * in a type of its own on purpose: a bare {@link ScheduledExecutorService} bean would be picked up by
      * {@code @Scheduled} and would make Spring Boot's own task scheduler back off.
      *

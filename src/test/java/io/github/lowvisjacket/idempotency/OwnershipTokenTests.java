@@ -96,17 +96,26 @@ class OwnershipTokenTests {
     }
 
     /**
-     * Request 1 outlives its 2 s record and then fails; request 2 claims the key after the expiry. Request 1's failure
-     * must not release request 2's key, or request 3 runs the handler a third time while request 2 is still working.
+     * Request 1 loses its record while it is still running, then fails; request 2 claims the key in the meantime.
+     * Request 1's failure must not release request 2's key, or request 3 runs the handler a third time while request 2
+     * is still working.
+     *
+     * <p>The lease heartbeat keeps a running request's record alive, so it no longer expires just by waiting. It can
+     * still vanish (evicted, or a store outage longer than a lease that the heartbeat could not get through), so the
+     * test deletes it mid-request instead.
      */
     @Test
     void F04_aSlowRequestThatFailsDoesNotReleaseTheKeyOfTheRequestThatReplacedIt() throws Exception {
         String key = "slow-" + System.nanoTime();
-        CompletableFuture<HttpResponse<String>> first = send(key);
-        Thread.sleep(2300);
-        CompletableFuture<HttpResponse<String>> second = send(key);
+        CompletableFuture<HttpResponse<String>> first = send(key);   // runs ~3 s, then fails
         Thread.sleep(1000);
-        first.get();
+        redis.execute((RedisCallback<Void>) c -> {                    // request 1's record vanishes
+            c.serverCommands().flushDb();
+            return null;
+        });
+        Thread.sleep(300);
+        CompletableFuture<HttpResponse<String>> second = send(key);  // claims the key, runs ~3 s
+        first.get();                                                  // request 1 fails while request 2 still runs
         HttpResponse<String> third = send(key).get();
         second.get();
 
@@ -126,7 +135,7 @@ class OwnershipTokenTests {
                 Thread.sleep(3000);
                 throw new IllegalStateException("first run fails after the record expired");
             }
-            Thread.sleep(2000);
+            Thread.sleep(3000);
             return "run-" + run;
         }
     }

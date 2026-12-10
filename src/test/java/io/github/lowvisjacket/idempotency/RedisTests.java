@@ -98,6 +98,50 @@ public class RedisTests {
         assertEquals(200, after.getHttpStatus());
     }
 
+    private IdempotencyRecord ownedPending(String owner, Duration ttl) {
+        IdempotencyRecord record = pendingRecord(ttl);
+        record.setOwner(owner);
+        return record;
+    }
+
+    @Test
+    void extendingAnOwnedPendingClaimResetsItsTtl() {
+        assertTrue(store.claim(ownedPending("owner-1", Duration.ofSeconds(5))));
+
+        assertTrue(store.extend(KEY, "owner-1", Duration.ofSeconds(100)));
+
+        long ttl = store.getRemainingTtl(KEY).orElseThrow().toSeconds();
+        assertTrue(ttl > 90 && ttl <= 100, "expected TTL near 100 but was " + ttl);
+    }
+
+    @Test
+    void anotherOwnerCannotExtendTheClaim() {
+        assertTrue(store.claim(ownedPending("owner-1", Duration.ofSeconds(5))));
+
+        assertFalse(store.extend(KEY, "owner-2", Duration.ofSeconds(100)));
+
+        assertTrue(store.getRemainingTtl(KEY).orElseThrow().toSeconds() <= 5);
+    }
+
+    @Test
+    void aCompletedRecordIsNeverExtendedSoALateHeartbeatCannotCutItsTtl() {
+        assertTrue(store.claim(ownedPending("owner-1", Duration.ofSeconds(5))));
+        IdempotencyRecord done = responseRecord(Duration.ofSeconds(100));
+        done.setOwner("owner-1");
+        assertTrue(store.complete(done));
+
+        assertFalse(store.extend(KEY, "owner-1", Duration.ofSeconds(5)));
+
+        long ttl = store.getRemainingTtl(KEY).orElseThrow().toSeconds();
+        assertTrue(ttl > 90, "the completed record must keep its TTL, but it was cut to " + ttl);
+    }
+
+    @Test
+    void extendingAMissingKeyReturnsFalseAndCreatesNothing() {
+        assertFalse(store.extend(KEY, "owner-1", Duration.ofSeconds(100)));
+        assertFalse(store.exists(KEY));
+    }
+
     @Test
     void completingKeyResetsTTL() {
         assertTrue(store.claim(pendingRecord(Duration.ofSeconds(5))));

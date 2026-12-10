@@ -234,8 +234,13 @@ While a request runs, its key is held by an "in progress" record that lives for 
 saved response is written with the full TTL. So if the application crashes mid-request, the key frees itself after the
 lease and a retry runs, instead of getting `409` for the rest of the day.
 
-Set the lease longer than your slowest `@Idempotent` request. If a request is still running when its lease ends, a retry
-can run the handler a second time, and the first request's response is not saved.
+A request that runs longer than the lease keeps its key: while the handler runs, the library extends the lease every
+third of its length (a heartbeat), so a retry keeps getting `409` until the first request finishes. A crashed process
+stops extending it, so the lease only decides how quickly the key frees itself after a crash. A short lease frees keys
+sooner but means more store calls while long requests run.
+
+If you replace the store, implement `IdempotencyStore.extend`. Without it the heartbeat stops at its first beat, and a
+request that outlives the lease can run twice.
 
 ### Circuit breaker
 
@@ -262,7 +267,8 @@ Without Resilience4j the library works the same, just without the breaker.
 
 Every piece is a bean that backs off if you define your own:
 
-- an `IdempotencyStore` bean replaces the Redis store (it is still wrapped by the breaker);
+- an `IdempotencyStore` bean replaces the Redis store (it is still wrapped by the breaker). Implement `extend` as well,
+  so long requests keep their claim (see "The in-progress lease");
 - a `CircuitBreaker` bean named `idempotencyCircuitBreaker` replaces the default breaker;
 - a `CallerScope` bean replaces how the caller is identified;
 - the interceptor, fingerprint calculator and problem writer can be replaced the same way.
@@ -289,9 +295,9 @@ Please read these before relying on the library.
 - **Only `POST`, `PUT` and `PATCH` bodies are fingerprinted.** Other methods are fingerprinted on method, path and query.
 - **Functional endpoints** (`RouterFunction`) are not covered; only annotated controllers are.
 - **Method security does not run again** when a response is replayed. Put access checks in a filter or interceptor.
-- **If the in-progress lease ends while the first request is still running,** a retry can run the handler a second
-  time. Set `idempotency.in-progress-lease` longer than your slowest request. (A late finisher cannot overwrite or
-  delete the newer request's record.)
+- **A long request depends on its lease heartbeat.** If the store stays down for a whole in-progress lease while a
+  request is still running (or a custom store does not implement `extend`), the claim expires and a retry can run the
+  handler a second time. (A late finisher cannot overwrite or delete the newer request's record.)
 - **A refreshed token is a new caller** when the `Authorization` header is the identity (no servlet principal), so a
   retry with a new token runs the controller again. Set the principal or define a `CallerScope` bean (see above).
 - **There is no limit on how many keys one caller can create.** Rate-limit at the edge.

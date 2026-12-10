@@ -1,7 +1,6 @@
 package io.github.lowvisjacket.idempotency;
 
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -26,12 +25,13 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * The rule that matters to a client: <b>for one key, the handler runs at most once, however the client retries.</b>
  *
  * <p>Each test sends a first request, does one "bad thing", sends the retry with the same key and the same body, and
- * asserts that the handler ran once. Today every one of these runs the handler twice, either because of a bug or
- * because of a documented limitation, so the whole class is tagged {@code known-bug}: a normal {@code ./mvnw test}
- * skips it, and {@code ./mvnw test -Pknown-bugs} runs only it. When a case is fixed, its test starts passing; move it
- * out of this class then.
+ * asserts that the handler ran once. This class started as the {@code known-bug} list of double-execution cases; the
+ * others were fixed and moved next to the code they test. What is left is the case with no better home: a handler
+ * that outlives the in-progress lease, kept alive by the lease heartbeat.
+ *
+ * <p>A newly found double-execution bug goes here first, tagged {@code known-bug} on its method so a normal
+ * {@code ./mvnw test} skips it and {@code ./mvnw test -Pknown-bugs} runs it, until it is fixed.
  */
-@Tag("known-bug")
 @SpringBootTest(properties = "idempotency.in-progress-lease=2s")
 @AutoConfigureMockMvc
 @Import({TestcontainersConfiguration.class, DoubleExecutionApi.class})
@@ -71,9 +71,9 @@ class DoubleExecutionTests {
     }
 
     /**
-     * Documented limitation ("If the in-progress lease ends while the first request is still running"). While the
-     * lease holds, a retry gets 409; once it has passed, a retry claims the key and runs the handler a second time.
-     * Fix: renew the lease while the handler runs (a heartbeat), so it only expires when the process is gone.
+     * A handler that runs longer than the in-progress lease (#13). The lease heartbeat keeps extending its claim, so a
+     * retry gets 409 the whole time, including after the original lease would have ended, and never runs the handler
+     * a second time. Without the heartbeat, the retry after the lease claimed the key and ran it again.
      */
     @Test
     void aHandlerThatOutlivesTheLeaseDoesNotRunAgain() throws Exception {

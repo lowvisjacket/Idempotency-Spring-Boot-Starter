@@ -153,6 +153,11 @@ class StoreOutageWhileSavingTests {
         }
 
         @Override
+        public boolean extend(String key, String owner, Duration lease) {
+            return delegate.extend(key, owner, lease);
+        }
+
+        @Override
         public boolean exists(String key) {
             return delegate.exists(key);
         }

@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.ScheduledExecutorService;
 
 /**
  * Decides, before a controller runs, whether a request on an {@code @Idempotent} endpoint may run, must wait,
@@ -55,8 +56,10 @@ import java.util.*;
  *       {@link io.github.lowvisjacket.idempotency.config.IdempotencyDefaults#CLAIM_ATTRIBUTE}, and call
  *       {@link CapturingResponse#startCapturing()} on the response (found with
  *       {@code WebUtils.getNativeResponse}, because another filter may have wrapped it). If there is no
- *       {@code CapturingResponse}, the request still runs, but the record can never be completed. Refusals and
- *       replays set nothing: they own no record, and the filter must not touch the real owner's.</li>
+ *       {@code CapturingResponse}, the request still runs, but the record can never be completed. With a heartbeat
+ *       scheduler, also start a {@link LeaseHeartbeat} that extends the claim every third of the lease while the
+ *       handler runs, so a handler that outlives the lease keeps its claim. Refusals and replays set nothing: they own
+ *       no record, and the filter must not touch the real owner's.</li>
  *   <li><b>Lost the claim.</b> Look the record up with {@link IdempotencyStore#find}:
  *     <ul>
  *       <li>missing (it expired or was deleted between the two calls): claim again, <b>once</b>. If that is lost
@@ -95,6 +98,8 @@ public class IdempotencyInterceptor implements HandlerInterceptor {
     private final CallerScope callerScope;
     private final int maxRequestBodyBytes;
     private final Duration inProgressLease;
+    /** Runs the lease heartbeats; null: no heartbeat, so a claim lasts exactly one lease. */
+    private final ScheduledExecutorService heartbeatScheduler;
 
     /**
      * @param store       where records are claimed, read and kept
@@ -125,6 +130,20 @@ public class IdempotencyInterceptor implements HandlerInterceptor {
      */
     public IdempotencyInterceptor(IdempotencyStore store, Fingerprint fingerprint, ProblemResponseWriter writer,
                                   CallerScope callerScope, int maxRequestBodyBytes, Duration inProgressLease) {
+        this(store, fingerprint, writer, callerScope, maxRequestBodyBytes, inProgressLease, null);
+    }
+
+    /**
+     * @param heartbeatScheduler where a won claim's lease is extended every third of the lease while its handler runs
+     *                           ({@link LeaseHeartbeat}), so a handler that outlives the lease keeps its claim; null
+     *                           for none. The caller owns it and shuts it down
+     * @throws NullPointerException     if any object argument other than {@code heartbeatScheduler} is null
+     * @throws IllegalArgumentException if {@code maxRequestBodyBytes} is negative or the lease is not positive
+     */
+    public IdempotencyInterceptor(IdempotencyStore store, Fingerprint fingerprint, ProblemResponseWriter writer,
+                                  CallerScope callerScope, int maxRequestBodyBytes, Duration inProgressLease,
+                                  ScheduledExecutorService heartbeatScheduler) {
+        this.heartbeatScheduler = heartbeatScheduler;
         this.callerScope = Objects.requireNonNull(callerScope, "callerScope");
         this.store = Objects.requireNonNull(store, "store");
         this.fingerprint = Objects.requireNonNull(fingerprint, "fingerprint");
@@ -199,14 +218,14 @@ public class IdempotencyInterceptor implements HandlerInterceptor {
         IdempotencyRecord existing;
         try {
             if (store.claim(claimRecord)) {
-                handOver(request, response, handedOver);
+                handOver(request, response, handedOver, lease);
                 return true;
             }
 
             Optional<IdempotencyRecord> found = store.find(storedKey);
             if (found.isEmpty()) {
                 if (store.claim(claimRecord)) {
-                    handOver(request, response, handedOver);
+                    handOver(request, response, handedOver, lease);
                     return true;
                 }
                 return refuseInProgress(response);
@@ -352,9 +371,21 @@ public class IdempotencyInterceptor implements HandlerInterceptor {
         }
     }
 
-    private void handOver(HttpServletRequest request, HttpServletResponse response, IdempotencyRecord claim) {
+    private void handOver(HttpServletRequest request, HttpServletResponse response, IdempotencyRecord claim,
+                          Duration lease) {
         request.setAttribute(IdempotencyDefaults.CLAIM_ATTRIBUTE, claim);
         CapturingResponse cr = WebUtils.getNativeResponse(response, CapturingResponse.class);
         if (cr != null) cr.startCapturing();
+        LeaseHeartbeat.start(heartbeatScheduler, store, request, claim.getKey(), claim.getOwner(), lease);
+    }
+
+    /**
+     * Stops the request's lease heartbeat. The response filter normally does that first, before it saves the
+     * response; this covers an application that runs the interceptor without the filter.
+     */
+    @Override
+    public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler,
+                                Exception ex) {
+        LeaseHeartbeat.stop(request);
     }
 }
