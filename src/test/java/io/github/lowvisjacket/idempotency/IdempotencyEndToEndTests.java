@@ -314,15 +314,17 @@ class IdempotencyEndToEndTests {
     }
 
     @Test
-    void aResponseOverTheLimitIsSentInFullButNotSaved() throws Exception {
+    void aResponseOverTheLimitIsSentInFullAndTheRetryIsRefused() throws Exception {
         String key = newKey();
         MvcResult first = send(post("/big").header(HEADER, key));
         assertEquals(1000, first.getResponse().getContentAsString().length(), "the client must get everything");
 
         MvcResult second = send(post("/big").header(HEADER, key));
-        assertEquals(1000, second.getResponse().getContentAsString().length());
+        assertEquals(409, second.getResponse().getStatus());
+        assertTrue(second.getResponse().getContentAsString().contains("\"urn:idempotency:response-not-replayable\""),
+                second.getResponse().getContentAsString());
         assertNull(second.getResponse().getHeader("Idempotency-Replayed"));
-        assertEquals(2, api.big.get(), "it was not saved, so the retry runs again");
+        assertEquals(1, api.big.get(), "the body could not be saved, but the key stays blocked, so the retry does not run");
     }
 
     @Test
