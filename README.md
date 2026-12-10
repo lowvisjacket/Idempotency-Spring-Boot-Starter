@@ -237,6 +237,11 @@ If [Resilience4j](https://resilience4j.readme.io/) is on the classpath, the stor
 When Redis keeps failing, the breaker opens and idempotent requests are answered with `503` straight away instead of
 each one waiting on a dead connection. It tries again after `wait-duration-in-open-state`.
 
+If the store fails **after** the controller has run, while its response is being saved, the client still gets the
+response. The save is retried a few times straight away (within about a quarter of a second), then in the background
+until the in-progress lease would have ended, so a store outage shorter than the lease never runs the controller twice.
+Meanwhile a retry gets `409`, and once a save lands it gets the saved response.
+
 ```xml
 <dependency>
     <groupId>io.github.resilience4j</groupId>
@@ -272,6 +277,9 @@ Please read these before relying on the library.
   `409 response-not-replayable` instead of the original response (see above).
 - **A crash mid-request** leaves the key marked as running until the in-progress lease ends (1 minute by default), so
   retries get `409` until then.
+- **A response that cannot be saved before the lease ends is lost.** If the process stops after the controller ran but
+  before its response was saved, or the store stays down for the whole in-progress lease, the claim expires and a retry
+  runs the controller again.
 - **Only `POST`, `PUT` and `PATCH` bodies are fingerprinted.** Other methods are fingerprinted on method, path and query.
 - **Functional endpoints** (`RouterFunction`) are not covered; only annotated controllers are.
 - **Method security does not run again** when a response is replayed. Put access checks in a filter or interceptor.

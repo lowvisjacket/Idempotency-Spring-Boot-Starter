@@ -1,20 +1,14 @@
 package io.github.lowvisjacket.idempotency;
 
-import io.github.lowvisjacket.idempotency.model.IdempotencyRecord;
-import io.github.lowvisjacket.idempotency.store.IdempotencyStore;
-import io.github.lowvisjacket.idempotency.store.RedisIdempotencyStore;
 import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -24,11 +18,9 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import java.time.Duration;
-import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -43,14 +35,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  * out of this class then.
  */
 @Tag("known-bug")
-@SpringBootTest(properties = {
-        "idempotency.in-progress-lease=2s",
-        "idempotency.max-response-body-bytes=200",
-        // An injected store failure must not open the breaker and change the outcome of other tests.
-        "idempotency.circuit-breaker.enabled=false"
-})
+@SpringBootTest(properties = "idempotency.in-progress-lease=2s")
 @AutoConfigureMockMvc
-@Import({TestcontainersConfiguration.class, DoubleExecutionApi.class, DoubleExecutionTests.FlakyStoreConfiguration.class})
+@Import({TestcontainersConfiguration.class, DoubleExecutionApi.class})
 class DoubleExecutionTests {
 
     static final Duration LEASE = Duration.ofSeconds(2);
@@ -59,7 +46,6 @@ class DoubleExecutionTests {
 
     @Autowired MockMvc mvc;
     @Autowired DoubleExecutionApi api;
-    @Autowired FlakyStore store;
     @Autowired StringRedisTemplate redis;
 
     @BeforeEach
@@ -69,7 +55,6 @@ class DoubleExecutionTests {
             return null;
         });
         api.reset();
-        store.failNextComplete.set(false);
     }
 
     private static String newKey() {
@@ -101,23 +86,6 @@ class DoubleExecutionTests {
 
         assertEquals(201, send(payment("/pay", key).header("Authorization", "Bearer user-v1")).getResponse().getStatus());
         send(payment("/pay", key).header("Authorization", "Bearer user-v2"));
-
-        assertRanOnce();
-    }
-
-    /**
-     * Bug. The handler ran and the client got its 201, but saving the response failed; the failure is only logged,
-     * the PENDING record expires after the lease, and the retry runs the handler again. Fix: retry the save, or keep
-     * a "completed, response lost" marker with the full TTL (or fail the request) instead of letting the claim expire.
-     */
-    @Test
-    void aStoreFailureWhileSavingTheResponseDoesNotRunTheHandlerAgain() throws Exception {
-        String key = newKey();
-        store.failNextComplete.set(true);
-
-        assertEquals(201, send(payment("/pay", key)).getResponse().getStatus(), "the first client still gets its answer");
-        TimeUnit.MILLISECONDS.sleep(LEASE.toMillis() + 500);
-        send(payment("/pay", key));
 
         assertRanOnce();
     }
@@ -185,64 +153,6 @@ class DoubleExecutionTests {
             return send(request);
         } catch (Exception e) {
             throw new IllegalStateException(e);
-        }
-    }
-
-    /** The real Redis store, which can be told to fail the next {@code complete}. */
-    static class FlakyStore implements IdempotencyStore {
-
-        final AtomicBoolean failNextComplete = new AtomicBoolean();
-        private final IdempotencyStore delegate;
-
-        FlakyStore(IdempotencyStore delegate) {
-            this.delegate = delegate;
-        }
-
-        @Override
-        public boolean claim(IdempotencyRecord record) {
-            return delegate.claim(record);
-        }
-
-        @Override
-        public Optional<IdempotencyRecord> find(String key) {
-            return delegate.find(key);
-        }
-
-        @Override
-        public boolean complete(IdempotencyRecord record) {
-            if (failNextComplete.getAndSet(false)) {
-                throw new IllegalStateException("injected: Redis went away while saving the response");
-            }
-            return delegate.complete(record);
-        }
-
-        @Override
-        public boolean delete(String key) {
-            return delegate.delete(key);
-        }
-
-        @Override
-        public boolean delete(String key, String owner) {
-            return delegate.delete(key, owner);
-        }
-
-        @Override
-        public boolean exists(String key) {
-            return delegate.exists(key);
-        }
-
-        @Override
-        public Optional<Duration> getRemainingTtl(String key) {
-            return delegate.getRemainingTtl(key);
-        }
-    }
-
-    @TestConfiguration(proxyBeanMethods = false)
-    static class FlakyStoreConfiguration {
-        /** Defining an {@link IdempotencyStore} makes the library's own Redis store back off. */
-        @Bean
-        FlakyStore flakyStore(StringRedisTemplate redis) {
-            return new FlakyStore(new RedisIdempotencyStore(redis));
         }
     }
 }

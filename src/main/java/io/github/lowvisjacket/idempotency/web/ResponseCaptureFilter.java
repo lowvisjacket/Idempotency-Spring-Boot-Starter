@@ -20,7 +20,11 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Finishes what the interceptor started: after the controller has run, saves its response (or removes the claim)
@@ -57,9 +61,20 @@ import java.util.*;
  *           {@code COMPLETED}, the key, fingerprint and TTL of the claimed one, the response status, and the body as
  *           UTF-8 text ({@code null} when the body is empty). The claimed record itself is not changed.</li>
  *     </ul></li>
- *   <li><b>Store failures.</b> A {@link RuntimeException} from {@code complete} or {@code delete} is logged and
- *       swallowed. The response has been produced, so the client must still get it; the {@code PENDING} record then
- *       simply stays until its in-progress lease ends. A {@code false} from {@code complete} (the key expired mid-request) is not an error.</li>
+ *   <li><b>Store failures.</b> The response has been produced, so the client must still get it, and a store failure
+ *       never turns it into an error. A {@code false} from {@code complete} (the claim expired or another request now
+ *       owns it) is not an error and is never retried. A {@link RuntimeException} from {@code complete} means the
+ *       handler ran but nothing records that, so the save is retried, since otherwise the claim would expire and a
+ *       retry would run the handler again:
+ *     <ul>
+ *       <li>first inline, a few times within a few hundred milliseconds ({@link #INLINE_RETRY_PAUSES_MS}), which
+ *           covers a short blip while the client waits;</li>
+ *       <li>then, if a retry scheduler was given, in the background with exponential backoff until the in-progress
+ *           lease would have ended, so the client is not held. A retry meanwhile gets {@code 409}, and the saved
+ *           response once a save lands. If no attempt succeeds, the claim expires and an error is logged.</li>
+ *     </ul>
+ *       A {@link RuntimeException} from {@code delete} is logged and swallowed: the {@code PENDING} record then stays
+ *       until its lease ends, which frees the key just as the delete would have.</li>
  *   <li><b>Release.</b> Only <em>after</em> the store call (so the record is final before the client can retry),
  *       and even if that call failed, send the held response to the client.</li>
  * </ol>
@@ -68,7 +83,8 @@ import java.util.*;
  * it (a failed store call here must not hide the original exception), drop the held body without sending it, and
  * rethrow the original exception unchanged.
  *
- * <p>Stateless apart from its settings, so one instance serves all requests and threads.
+ * <p>Stateless apart from its settings, so one instance serves all requests and threads. Background save retries
+ * run on the scheduler passed in, which the caller owns and shuts down.
  *
  * @see CapturingResponse
  * @see IdempotencyInterceptor
@@ -83,6 +99,16 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
     private final boolean blockUnreplayable;
     /** True: a 5xx response is saved and replayed like any other. */
     private final boolean replayServerErrors;
+    /** Runs background save retries; null: only the inline retries are made. */
+    private final ScheduledExecutorService retryScheduler;
+    /** How long a claim stays PENDING; background retries stop once it would have ended. Null with no scheduler. */
+    private final Duration inProgressLease;
+
+    /** Pauses before each inline attempt to save a response; the client waits for all of them, so keep them short. */
+    private static final long[] INLINE_RETRY_PAUSES_MS = {0, 50, 200};
+    /** Delay before the first background attempt; it doubles after each failure, up to the maximum. */
+    private static final long FIRST_BACKGROUND_RETRY_MS = 500;
+    private static final long MAX_BACKGROUND_RETRY_MS = 2000;
 
     /**
      * Uses {@link io.github.lowvisjacket.idempotency.config.IdempotencyDefaults#MAX_RESPONSE_SIZE_BYTES}.
@@ -108,6 +134,8 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
     }
 
     /**
+     * Without background retries: a failed save is only retried inline.
+     *
      * @param blockUnreplayable  keep a non-replayable record when the response is too large or not text, so a retry
      *                           is refused instead of running the handler again
      * @param replayServerErrors save and replay 5xx responses instead of releasing the key
@@ -116,6 +144,31 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
      */
     public ResponseCaptureFilter(IdempotencyStore store, int maxResponseBytes, boolean blockUnreplayable,
                                  boolean replayServerErrors) {
+        this(store, maxResponseBytes, blockUnreplayable, replayServerErrors, null, null);
+    }
+
+    /**
+     * @param blockUnreplayable  keep a non-replayable record when the response is too large or not text, so a retry
+     *                           is refused instead of running the handler again
+     * @param replayServerErrors save and replay 5xx responses instead of releasing the key
+     * @param retryScheduler     where a save that failed inline is retried in the background, or null for none; the
+     *                           caller owns it and shuts it down
+     * @param inProgressLease    how long a claim stays {@code PENDING}; background retries stop once it would have
+     *                           ended. Required when {@code retryScheduler} is given
+     * @throws NullPointerException     if {@code store} is null, or {@code retryScheduler} is given without a lease
+     * @throws IllegalArgumentException if {@code maxResponseBytes} is negative or the lease is not positive
+     */
+    public ResponseCaptureFilter(IdempotencyStore store, int maxResponseBytes, boolean blockUnreplayable,
+                                 boolean replayServerErrors, ScheduledExecutorService retryScheduler,
+                                 Duration inProgressLease) {
+        if (retryScheduler != null) {
+            Objects.requireNonNull(inProgressLease, "inProgressLease");
+            if (inProgressLease.isZero() || inProgressLease.isNegative()) {
+                throw new IllegalArgumentException("inProgressLease must be longer than zero");
+            }
+        }
+        this.retryScheduler = retryScheduler;
+        this.inProgressLease = inProgressLease;
         this.blockUnreplayable = blockUnreplayable;
         this.replayServerErrors = replayServerErrors;
         this.store = Objects.requireNonNull(store, "store");
@@ -159,7 +212,7 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
                     log.warn(ex.getMessage(), ex);
                 }
             } else {
-                if (claim != null) deleteQuietly(claim);
+                deleteQuietly(claim);
             }
             throw e;
         }
@@ -211,12 +264,81 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
                 done.setStatus(Status.COMPLETED);
                 done.setOwner(claim.getOwner());
                 done.setReplayable(replayable);
-                store.complete(done);
+                if (!completeWithRetries(done)) {
+                    retryInBackground(done);
+                }
             } else {
                 release(claim);
             }
         } catch (RuntimeException e) {
             log.warn("Could not settle idempotency record; it stays until its in-progress lease ends", e);
+        }
+    }
+
+    /**
+     * Tries to save {@code done}, pausing {@link #INLINE_RETRY_PAUSES_MS} before each attempt.
+     *
+     * @return true if the store answered (true: saved; false: the claim is gone, so retrying cannot help), false if
+     *         every attempt threw or the thread was interrupted
+     */
+    private boolean completeWithRetries(IdempotencyRecord done) {
+        RuntimeException last = null;
+        for (long pause : INLINE_RETRY_PAUSES_MS) {
+            if (pause > 0) {
+                try {
+                    Thread.sleep(pause);
+                } catch (InterruptedException e) {
+                    // Usually a shutdown: stop waiting, and keep the flag so the caller can see it too.
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            try {
+                store.complete(done);
+                return true;
+            } catch (RuntimeException e) {
+                last = e;
+            }
+        }
+        if (retryScheduler == null) {
+            log.error("Could not save the response of a finished idempotent request; the claim stays until its "
+                    + "in-progress lease ends, and a retry after that runs the handler again", last);
+        } else {
+            log.warn("Could not save the response of a finished idempotent request; retrying in the background", last);
+        }
+        return false;
+    }
+
+    /** Hands {@code done} to the retry scheduler, if there is one, to keep trying until the lease would have ended. */
+    private void retryInBackground(IdempotencyRecord done) {
+        if (retryScheduler == null) return;
+        long deadline = System.nanoTime() + inProgressLease.toNanos();
+        scheduleRetry(done, FIRST_BACKGROUND_RETRY_MS, deadline);
+    }
+
+    /**
+     * Schedules one attempt to save {@code done} after {@code delayMs}. A failed attempt schedules the next one with
+     * twice the delay (at most {@link #MAX_BACKGROUND_RETRY_MS}), unless that would start after {@code deadline}.
+     * Runs on the scheduler's thread, so it must never throw.
+     */
+    private void scheduleRetry(IdempotencyRecord done, long delayMs, long deadline) {
+        try {
+            retryScheduler.schedule(() -> {
+                try {
+                    store.complete(done); // true or false: the store answered, so stop either way
+                } catch (RuntimeException e) {
+                    long next = Math.min(delayMs * 2, MAX_BACKGROUND_RETRY_MS);
+                    if (System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(next) - deadline < 0) {
+                        scheduleRetry(done, next, deadline);
+                    } else {
+                        log.error("Gave up saving the response of a finished idempotent request; its claim expires "
+                                + "with the in-progress lease, and a retry after that runs the handler again", e);
+                    }
+                }
+            }, delayMs, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException e) {
+            log.error("Could not retry saving the response of a finished idempotent request (the application is "
+                    + "shutting down); a retry after the in-progress lease runs the handler again", e);
         }
     }
 

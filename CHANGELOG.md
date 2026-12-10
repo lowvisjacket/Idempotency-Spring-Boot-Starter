@@ -16,6 +16,9 @@
 
 ### Fixed
 
+- A failure of the store **while saving a response** no longer makes the retry run the controller again. The save is
+  retried inline, then in the background (on one daemon thread, `idempotency-save-retry`) until the in-progress lease
+  would have ended. Before, it was tried once, and the claim expired with the lease.
 - With `idempotency.on-server-error=replay`, a controller that **throws** is now saved as a `500` and replayed, like a
   `5xx` it returns. Before, the key was released and the retry ran the controller again.
 - A retry that only changes the case of the `Authorization` scheme (`bearer` / `Bearer`) or the spaces around it is

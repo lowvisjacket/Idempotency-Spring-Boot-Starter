@@ -28,6 +28,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
@@ -55,6 +56,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class ResponseCaptureFilterTests {
 
     private static final String KEY = "idempotency:v1:anonymous:k1";
+    /** How often the filter tries to save a response before the request is answered (its inline retries). */
+    private static final int INLINE_ATTEMPTS = 3;
 
     private final IdempotencyInterceptorTests.FakeStore store = new IdempotencyInterceptorTests.FakeStore();
     private final ResponseCaptureFilter filter = new ResponseCaptureFilter(store);
@@ -594,9 +597,109 @@ class ResponseCaptureFilterTests {
         });
 
         assertEquals("done", real.getContentAsString());
-        assertEquals(1, store.completes.get());
+        assertEquals(1, store.completes.get(), "a false from complete means the claim is gone: never retry it");
         assertEquals(0, store.deletes.get(), "a false from complete is not an error and needs no cleanup");
         assertEquals(0, store.claims.get(), "never re-claim an expired key");
+    }
+
+    @Test
+    void aCompleteThatFailsOnceIsRetriedSoTheRecordIsStillSaved() throws Exception {
+        seed();
+        store.completeFailuresLeft.set(1);
+
+        MockHttpServletResponse real = run((request, response) -> {
+            interceptorWins(request, response, claim);
+            ((HttpServletResponse) response).setStatus(201);
+            response.getOutputStream().write(utf8("created"));
+        });
+
+        assertEquals("created", real.getContentAsString());
+        assertEquals(2, store.completes.get(), "one failed attempt, then one that worked");
+        assertEquals(Status.COMPLETED, stored().getStatus(), "a short store blip must not leave the key to expire");
+        assertEquals("created", stored().getBody());
+    }
+
+    @Test
+    void aCompleteThatKeepsFailingIsRetriedButNeverHoldsTheClientLong() throws Exception {
+        seed();
+        store.completeFailure = new RedisException("connection refused to 10.0.0.5:6379");
+
+        MockHttpServletResponse real = assertTimeout(Duration.ofSeconds(2), () -> run((request, response) -> {
+            interceptorWins(request, response, claim);
+            ((HttpServletResponse) response).setStatus(201);
+            response.getOutputStream().write(utf8("created"));
+        }), "the client's response must not wait out a whole store outage");
+
+        assertEquals(201, real.getStatus());
+        assertEquals("created", real.getContentAsString());
+        assertTrue(store.completes.get() >= 2, "the save must be retried at least once before giving up inline");
+        assertEquals(0, store.deletes.get(), "the work was done: never delete the claim because the save failed");
+    }
+
+    /** A claimed request through a filter that retries failed saves on {@code scheduler}, with the given lease. */
+    private MockHttpServletResponse runWithBackgroundRetries(ScheduledExecutorService scheduler, Duration lease)
+            throws Exception {
+        ResponseCaptureFilter retrying = new ResponseCaptureFilter(store, 1000, true, false, scheduler, lease);
+        seed();
+        MockHttpServletResponse real = new MockHttpServletResponse();
+        retrying.doFilter(new MockHttpServletRequest("POST", "/orders"), real, (request, response) -> {
+            interceptorWins(request, response, claim);
+            ((HttpServletResponse) response).setStatus(201);
+            response.getOutputStream().write(utf8("created"));
+        });
+        return real;
+    }
+
+    @Test
+    void aSaveThatStillFailsAfterTheInlineRetriesIsFinishedInTheBackground() throws Exception {
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            // Every inline attempt fails, and so does the first background one.
+            store.completeFailuresLeft.set(INLINE_ATTEMPTS + 1);
+
+            MockHttpServletResponse real = runWithBackgroundRetries(scheduler, Duration.ofSeconds(10));
+            assertEquals("created", real.getContentAsString(), "the client is answered before the background retries");
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (stored().getStatus() != Status.COMPLETED && System.nanoTime() - deadline < 0) {
+                TimeUnit.MILLISECONDS.sleep(50);
+            }
+            assertEquals(Status.COMPLETED, stored().getStatus(), "a background retry must save the record");
+            assertEquals("created", stored().getBody());
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    @Test
+    void backgroundRetriesStopOnceTheLeaseWouldHaveEnded() throws Exception {
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        try {
+            store.completeFailure = new RedisException("down for good");
+
+            runWithBackgroundRetries(scheduler, Duration.ofSeconds(1));
+            TimeUnit.MILLISECONDS.sleep(2500);
+            int attempts = store.completes.get();
+            TimeUnit.MILLISECONDS.sleep(2500);
+
+            assertTrue(attempts > INLINE_ATTEMPTS, "it must retry in the background");
+            assertEquals(attempts, store.completes.get(), "after the lease, retrying is pointless and must stop");
+            assertEquals(Status.PENDING, stored().getStatus(), "the claim is left to expire, never deleted");
+        } finally {
+            scheduler.shutdownNow();
+        }
+    }
+
+    @Test
+    void aBackgroundRetryOnAStoppedSchedulerIsDroppedWithoutBreakingTheRequest() throws Exception {
+        ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor();
+        scheduler.shutdownNow();
+        store.completeFailure = new RedisException("down");
+
+        MockHttpServletResponse real = runWithBackgroundRetries(scheduler, Duration.ofSeconds(1));
+
+        assertEquals(201, real.getStatus());
+        assertEquals("created", real.getContentAsString());
     }
 
     @Test
