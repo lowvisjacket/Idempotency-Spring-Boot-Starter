@@ -1,0 +1,31 @@
+# Changelog
+
+## 0.2.0 (unreleased)
+
+### Changed
+
+- **`idempotency.on-unreplayable-response` now defaults to `block`.** A response that is too large or not text to
+  save no longer releases its key: a retry gets `409 response-not-replayable` instead of running the controller
+  again. Set `idempotency.on-unreplayable-response=release` to keep the 0.1.0 behaviour. The
+  `ResponseCaptureFilter(store)` and `ResponseCaptureFilter(store, maxResponseBytes)` constructors follow the new
+  default too.
+- **Callers identified by the `Authorization` header get new stored keys.** The scheme's case and the spaces around
+  the header are now ignored, which changes the stored key of almost every such caller (`Bearer ...`). A retry that
+  spans the upgrade will not find the first request's record and runs the controller again; deploy at a quiet time if
+  that matters. Callers identified by the servlet principal are not affected.
+
+### Fixed
+
+- With `idempotency.on-server-error=replay`, a controller that **throws** is now saved as a `500` and replayed, like a
+  `5xx` it returns. Before, the key was released and the retry ran the controller again.
+- A retry that only changes the case of the `Authorization` scheme (`bearer` / `Bearer`) or the spaces around it is
+  now recognised as the same caller instead of running the controller again.
+
+### Documented
+
+- A client that refreshes its token between retries counts as a new caller when the `Authorization` header is the
+  identity. The README explains how to set a stable identity with a `CallerScope` bean.
+
+### Dependencies
+
+- Spring Boot 4.2.0, Maven 3.10.2.
