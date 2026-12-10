@@ -49,8 +49,11 @@ import java.util.concurrent.TimeUnit;
  *     <ul>
  *       <li>status 500 or above: delete (a failure is retried, not replayed), unless {@code replayServerErrors}
  *           is set, in which case it is treated like any other status;</li>
- *       <li>status 401, 403, 407, 408, 425 or 429 ({@link IdempotencyDefaults#NEVER_SAVED_STATUSES}): delete, so a
- *           caller who was refused or throttled is not told the same thing for the whole TTL;</li>
+ *       <li>status 408, 425 or 429 ({@link IdempotencyDefaults#RETRY_LATER_STATUSES}): always delete, so a
+ *           caller told to try again later is not told the same thing for the whole TTL;</li>
+ *       <li>status 401, 403 or 407 ({@link IdempotencyDefaults#REFUSAL_STATUSES}): delete, so a refused caller is
+ *           judged afresh on retry, unless {@code replayRefusals} is set, in which case it is treated like any other
+ *           status (for a handler that may refuse after doing its work);</li>
  *       <li>the body went over {@link io.github.lowvisjacket.idempotency.config.IdempotencyDefaults#MAX_RESPONSE_SIZE_BYTES}
  *           (the response is still sent in full), or is not valid UTF-8 (the record stores text): it cannot be
  *           saved. With {@code blockUnreplayable} (set by default through
@@ -99,6 +102,8 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
     private final boolean blockUnreplayable;
     /** True: a 5xx response is saved and replayed like any other. */
     private final boolean replayServerErrors;
+    /** True: a 401, 403 or 407 is saved and replayed like any other status. */
+    private final boolean replayRefusals;
     /** Runs background save retries; null: only the inline retries are made. */
     private final ScheduledExecutorService retryScheduler;
     /** How long a claim stays PENDING; background retries stop once it would have ended. Null with no scheduler. */
@@ -144,13 +149,15 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
      */
     public ResponseCaptureFilter(IdempotencyStore store, int maxResponseBytes, boolean blockUnreplayable,
                                  boolean replayServerErrors) {
-        this(store, maxResponseBytes, blockUnreplayable, replayServerErrors, null, null);
+        this(store, maxResponseBytes, blockUnreplayable, replayServerErrors, false, null, null);
     }
 
     /**
      * @param blockUnreplayable  keep a non-replayable record when the response is too large or not text, so a retry
      *                           is refused instead of running the handler again
      * @param replayServerErrors save and replay 5xx responses instead of releasing the key
+     * @param replayRefusals     save and replay 401, 403 and 407 responses instead of releasing the key (408, 425
+     *                           and 429 are always released)
      * @param retryScheduler     where a save that failed inline is retried in the background, or null for none; the
      *                           caller owns it and shuts it down
      * @param inProgressLease    how long a claim stays {@code PENDING}; background retries stop once it would have
@@ -159,8 +166,8 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
      * @throws IllegalArgumentException if {@code maxResponseBytes} is negative or the lease is not positive
      */
     public ResponseCaptureFilter(IdempotencyStore store, int maxResponseBytes, boolean blockUnreplayable,
-                                 boolean replayServerErrors, ScheduledExecutorService retryScheduler,
-                                 Duration inProgressLease) {
+                                 boolean replayServerErrors, boolean replayRefusals,
+                                 ScheduledExecutorService retryScheduler, Duration inProgressLease) {
         if (retryScheduler != null) {
             Objects.requireNonNull(inProgressLease, "inProgressLease");
             if (inProgressLease.isZero() || inProgressLease.isNegative()) {
@@ -171,6 +178,7 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
         this.inProgressLease = inProgressLease;
         this.blockUnreplayable = blockUnreplayable;
         this.replayServerErrors = replayServerErrors;
+        this.replayRefusals = replayRefusals;
         this.store = Objects.requireNonNull(store, "store");
         if (maxResponseBytes < 0) {
             throw new IllegalArgumentException("maxResponseBytes must not be negative");
@@ -243,7 +251,8 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
     /** Completes the claim when the response can be replayed, deletes it otherwise. Never throws for store errors. */
     private void settle(IdempotencyRecord claim, CapturingResponse wrapper) {
         int status = wrapper.getStatus();
-        boolean released = IdempotencyDefaults.NEVER_SAVED_STATUSES.contains(status)
+        boolean released = IdempotencyDefaults.RETRY_LATER_STATUSES.contains(status)
+                || (IdempotencyDefaults.REFUSAL_STATUSES.contains(status) && !replayRefusals)
                 || (status >= 500 && !replayServerErrors);
 
         String contentType = wrapper.getContentType();

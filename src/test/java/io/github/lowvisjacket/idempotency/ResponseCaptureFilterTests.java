@@ -198,6 +198,41 @@ class ResponseCaptureFilterTests {
         assertEquals("no-" + status, real.getContentAsString());
     }
 
+    /** A claimed request through a filter with {@code replayRefusals} set, answered with {@code status}. */
+    private MockHttpServletResponse serveWithRefusalReplay(int status) throws Exception {
+        ResponseCaptureFilter replaying = new ResponseCaptureFilter(store, 1000, true, false, true, null, null);
+        seed();
+        MockHttpServletResponse real = new MockHttpServletResponse();
+        replaying.doFilter(new MockHttpServletRequest("POST", "/orders"), real, (request, response) -> {
+            interceptorWins(request, response, claim);
+            ((HttpServletResponse) response).setStatus(status);
+            response.getOutputStream().write(utf8("no-" + status));
+        });
+        return real;
+    }
+
+    @ParameterizedTest(name = "status {0} is saved")
+    @ValueSource(ints = {401, 403, 407})
+    void withTheRefusalReplayPolicyARefusalIsSavedLikeAnyOtherResponse(int status) throws Exception {
+        MockHttpServletResponse real = serveWithRefusalReplay(status);
+
+        assertEquals(status, real.getStatus());
+        assertEquals(Status.COMPLETED, stored().getStatus(), "the handler may have done its work: keep the answer");
+        assertEquals(status, stored().getHttpStatus());
+        assertEquals("no-" + status, stored().getBody());
+        assertEquals(0, store.deletes.get());
+    }
+
+    @ParameterizedTest(name = "status {0} is still not saved")
+    @ValueSource(ints = {408, 425, 429})
+    void withTheRefusalReplayPolicyTryAgainLaterIsStillNeverSaved(int status) throws Exception {
+        MockHttpServletResponse real = serveWithRefusalReplay(status);
+
+        assertEquals(status, real.getStatus());
+        assertNull(stored(), "replaying 'try again later' would lock the key for the whole TTL");
+        assertEquals(1, store.deletes.get());
+    }
+
     @Test
     void withTheBlockPolicyAnOversizedResponseLeavesAFinishedRecordInsteadOfNone() throws Exception {
         ResponseCaptureFilter blocking = new ResponseCaptureFilter(store, 10, true, false);
@@ -639,7 +674,7 @@ class ResponseCaptureFilterTests {
     /** A claimed request through a filter that retries failed saves on {@code scheduler}, with the given lease. */
     private MockHttpServletResponse runWithBackgroundRetries(ScheduledExecutorService scheduler, Duration lease)
             throws Exception {
-        ResponseCaptureFilter retrying = new ResponseCaptureFilter(store, 1000, true, false, scheduler, lease);
+        ResponseCaptureFilter retrying = new ResponseCaptureFilter(store, 1000, true, false, false, scheduler, lease);
         seed();
         MockHttpServletResponse real = new MockHttpServletResponse();
         retrying.doFilter(new MockHttpServletRequest("POST", "/orders"), real, (request, response) -> {

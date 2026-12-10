@@ -160,6 +160,7 @@ public class IdempotencyAutoConfiguration {
         FilterRegistrationBean<ResponseCaptureFilter> filterRegistrationBean = new FilterRegistrationBean<ResponseCaptureFilter>(new ResponseCaptureFilter(store, properties.getMaxResponseBodyBytes(),
                 properties.getOnUnreplayableResponse() == IdempotencyProperties.UnreplayableResponsePolicy.BLOCK,
                 properties.getOnServerError() == IdempotencyProperties.ServerErrorPolicy.REPLAY,
+                properties.getOnRefusalStatus() == IdempotencyProperties.RefusalStatusPolicy.REPLAY,
                 saveRetries.executor(), properties.getInProgressLease()));
         filterRegistrationBean.setOrder(IdempotencyDefaults.RESPONSE_FILTER_ORDER);
         return filterRegistrationBean;

@@ -54,13 +54,29 @@ public final class IdempotencyDefaults {
                     // lose that on replay, or an intermediary may keep a copy of it.
                     "Cache-Control", "Expires", "Pragma", "Vary");
 
-    /** Response header added to every replayed response, with the value {@code true}, so clients can tell a replay from a first run. */
     /**
-     * Statuses that say "not now" or "not you" rather than "this is the outcome of your request". They are never
-     * saved: a retry must be judged afresh, not told for the whole TTL that the caller is forbidden or throttled.
+     * Refusals: "not you". Not saved by default, so a retry is judged afresh instead of being told for the whole TTL
+     * that the caller is not allowed. With {@code idempotency.on-refusal-status=replay} they are saved and replayed
+     * like any other status, for handlers that may refuse after doing their work.
      */
+    public static final java.util.Set<Integer> REFUSAL_STATUSES = java.util.Set.of(401, 403, 407);
+
+    /**
+     * "Not now": the client is told to try again later. Never saved, whatever the settings: replaying one would turn
+     * "try again later" into "never" for the whole TTL.
+     */
+    public static final java.util.Set<Integer> RETRY_LATER_STATUSES = java.util.Set.of(408, 425, 429);
+
+    /**
+     * {@link #REFUSAL_STATUSES} and {@link #RETRY_LATER_STATUSES} together.
+     *
+     * @deprecated refusals can now be saved ({@code idempotency.on-refusal-status=replay}), so not all of these are
+     *             "never saved"; use the two sets instead
+     */
+    @Deprecated(since = "0.2.0", forRemoval = true)
     public static final java.util.Set<Integer> NEVER_SAVED_STATUSES = java.util.Set.of(401, 403, 407, 408, 425, 429);
 
+    /** Response header added to every replayed response, with the value {@code true}, so clients can tell a replay from a first run. */
     public static final String REPLAY_HEADER = "Idempotency-Replayed";
 
     /**

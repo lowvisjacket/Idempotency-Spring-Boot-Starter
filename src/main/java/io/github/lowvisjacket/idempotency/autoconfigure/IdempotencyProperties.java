@@ -20,6 +20,7 @@ import java.time.Duration;
  * idempotency.anonymous-access=shared             (or reject)
  * idempotency.on-unreplayable-response=block     (or release)
  * idempotency.on-server-error=release            (or replay)
+ * idempotency.on-refusal-status=release          (or replay)
  * idempotency.circuit-breaker.enabled=true
  * idempotency.circuit-breaker.sliding-window-size=20
  * idempotency.circuit-breaker.minimum-number-of-calls=10
@@ -145,6 +146,9 @@ public class IdempotencyProperties {
     /** What to do with the key when the response status is 5xx. */
     private ServerErrorPolicy onServerError = ServerErrorPolicy.RELEASE;
 
+    /** What to do with the key when the handler answers 401, 403 or 407. */
+    private RefusalStatusPolicy onRefusalStatus = RefusalStatusPolicy.RELEASE;
+
     /**
      * {@code BLOCK} (the default): keep a record that says the request finished, and answer a retry with
      * {@code 409 response-not-replayable} without running the handler again, so the handler never runs twice for
@@ -159,6 +163,16 @@ public class IdempotencyProperties {
      * as a {@code 500} with no body, so a retry gets that {@code 500} back instead of running the handler again.
      */
     public enum ServerErrorPolicy { RELEASE, REPLAY }
+
+    /**
+     * For a handler that answers 401, 403 or 407 ({@link IdempotencyDefaults#REFUSAL_STATUSES}).
+     * {@code RELEASE} (the default): delete the record, so a retry runs the handler again; right when the handler
+     * refused before doing anything. {@code REPLAY}: save the refusal like any other response and replay it, so a
+     * handler that did its work and then refused does not run twice. 408, 425 and 429
+     * ({@link IdempotencyDefaults#RETRY_LATER_STATUSES}) are released under either policy: they tell the client to
+     * try again later, and replaying them would lock the key for the whole TTL.
+     */
+    public enum RefusalStatusPolicy { RELEASE, REPLAY }
 
     /** @return the policy for responses that cannot be replayed */
     public UnreplayableResponsePolicy getOnUnreplayableResponse() {
@@ -176,6 +190,15 @@ public class IdempotencyProperties {
 
     public void setOnServerError(ServerErrorPolicy onServerError) {
         this.onServerError = java.util.Objects.requireNonNull(onServerError, "onServerError");
+    }
+
+    /** @return the policy for 401, 403 and 407 responses */
+    public RefusalStatusPolicy getOnRefusalStatus() {
+        return onRefusalStatus;
+    }
+
+    public void setOnRefusalStatus(RefusalStatusPolicy onRefusalStatus) {
+        this.onRefusalStatus = java.util.Objects.requireNonNull(onRefusalStatus, "onRefusalStatus");
     }
 
     /** Settings of the circuit breaker around the store (used only when Resilience4j is on the classpath). */
