@@ -100,7 +100,7 @@ A key is 1 to 255 printable ASCII characters with no spaces. Endpoints without t
 | Key missing, repeated, or not acceptable | `400`. |
 | Request body larger than `idempotency.max-request-body-bytes` (64 KB by default) | `413`. |
 | Caller cannot be identified, with `idempotency.anonymous-access=reject` | `401`. |
-| Same key, but the first request finished with a response that could not be saved, with `idempotency.on-unreplayable-response=block` | `409`. The controller does not run again. |
+| Same key, but the first request finished with a response that could not be saved (too large, or not text) | `409`. The controller does not run again. (With `idempotency.on-unreplayable-response=release`, the controller runs again instead.) |
 | The store cannot be reached | `503` with `Retry-After: 5`. The request is refused rather than run unprotected. |
 
 Refusals are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)) with a stable `type`:
@@ -140,20 +140,27 @@ never written to the store and never replayed.
 
 ### When a response is *not* saved
 
-The key is released instead, so a retry runs the controller again. The client still receives the response in full.
+In every case the client still receives the first response in full. What a retry gets depends on why it was not saved.
 
-- the status is `5xx`, or the controller threw an exception (a failure should be retried, not replayed; set
-  `idempotency.on-server-error=replay` to save `5xx` responses instead);
+The key is **released**, so a retry runs the controller again, when:
+
+- the status is `5xx`, or the controller threw an exception (a failure should be retried, not replayed). Set
+  `idempotency.on-server-error=replay` to save these instead: a `5xx` response is replayed as it was, and an exception
+  is saved as a `500` with no body;
 - the status is `401`, `403`, `407`, `408`, `425` or `429` (the request was refused or not processed, and a retry may
-  well succeed);
+  well succeed).
+
+The key is **blocked**, so a retry gets `409 response-not-replayable` and the controller does not run again, when the
+controller finished but its response cannot be stored:
+
 - the body is larger than `idempotency.max-response-body-bytes` (64 KB by default);
 - the body is not UTF-8 text (for example a PDF or an image).
 
-Other `3xx` and `4xx` responses are saved and replayed like any other.
+The controller has already done its work, and running it twice (charging a card twice, say) is worse than not being
+able to show the first answer. Where running again is harmless and a full answer on retry matters more, set
+`idempotency.on-unreplayable-response=release` (the default before 0.2.0).
 
-If the controller already did its work and then returned a response that cannot be saved (too large, binary), releasing
-the key means a retry does the work again. Where that is worse than a refusal, set
-`idempotency.on-unreplayable-response=block`: a retry then gets `409 response-not-replayable`.
+Other `3xx` and `4xx` responses are saved and replayed like any other.
 
 ## Configuration
 
@@ -175,8 +182,8 @@ idempotency.key-secret=change-me
 idempotency.caller-headers=X-Tenant-Id
 # shared | reject
 idempotency.anonymous-access=shared
-# release | block
-idempotency.on-unreplayable-response=release
+# block | release
+idempotency.on-unreplayable-response=block
 # release | replay
 idempotency.on-server-error=release
 
@@ -238,8 +245,8 @@ Please read these before relying on the library.
   the method. Its answer does not exist when the method returns, so it cannot be saved.
 - **Request bodies over 64 KB are rejected** (`413`) on `@Idempotent` endpoints, because the body is read into memory
   to fingerprint it. Raise `idempotency.max-request-body-bytes` if you need more. Endpoints without the annotation receive large and chunked bodies unchanged.
-- **Large and binary responses are not replayed.** They are delivered normally, but a retry runs the code again (see
-  above).
+- **Large and binary responses are not replayed.** They are delivered normally, and a retry gets
+  `409 response-not-replayable` instead of the original response (see above).
 - **A crash mid-request** leaves the key marked as running until the in-progress lease ends (1 minute by default), so
   retries get `409` until then.
 - **Only `POST`, `PUT` and `PATCH` bodies are fingerprinted.** Other methods are fingerprinted on method, path and query.

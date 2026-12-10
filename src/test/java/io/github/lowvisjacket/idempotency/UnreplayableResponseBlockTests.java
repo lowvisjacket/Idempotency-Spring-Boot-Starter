@@ -19,12 +19,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /**
- * The README's fix for "the response was too large to save": {@code idempotency.on-unreplayable-response=block}.
- * With it set, the handler must run once for one key and the retry must be refused with
- * {@code 409 response-not-replayable}.
+ * A response too large to save, with the default {@code idempotency.on-unreplayable-response=block}: the handler
+ * must run once for one key and the retry must be refused with {@code 409 response-not-replayable}. The property is
+ * deliberately not set here, so this also pins down the default. {@link UnreplayableResponseReleaseTests} covers the
+ * {@code release} opt-out.
  */
 @SpringBootTest(properties = {
-        "idempotency.on-unreplayable-response=block",
         "idempotency.max-response-body-bytes=200",
         "idempotency.in-progress-lease=2s",
         "idempotency.circuit-breaker.enabled=false"

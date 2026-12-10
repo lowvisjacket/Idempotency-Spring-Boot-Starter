@@ -157,21 +157,6 @@ class DoubleExecutionTests {
     }
 
     /**
-     * Documented limitation. The response is larger than {@code max-response-body-bytes}, so it is not saved and the
-     * key is released by default. Fix: make {@code on-unreplayable-response=block} the default (the setting already
-     * exists; see {@link UnreplayableResponseBlockTests}).
-     */
-    @Test
-    void aResponseLargerThanTheCapDoesNotRunTheHandlerAgain() throws Exception {
-        String key = newKey();
-
-        assertEquals(201, send(payment("/pay/large", key)).getResponse().getStatus());
-        send(payment("/pay/large", key));
-
-        assertRanOnce();
-    }
-
-    /**
      * Documented limitation ("If the in-progress lease ends while the first request is still running"). While the
      * lease holds, a retry gets 409; once it has passed, a retry claims the key and runs the handler a second time.
      * Fix: renew the lease while the handler runs (a heartbeat), so it only expires when the process is gone.

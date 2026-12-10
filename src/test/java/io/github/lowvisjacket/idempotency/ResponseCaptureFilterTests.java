@@ -44,8 +44,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * <p>Rules these tests pin down:
  * <ul>
  *   <li>A request that claimed nothing is never touched: no store calls, whatever the status.</li>
- *   <li>Status 500 and above, an over-limit body, a body that is not valid UTF-8, and any controller failure
- *       delete the claim. Everything else (2xx, 3xx, 4xx) completes it with the real status and body.</li>
+ *   <li>Status 500 and above and any controller failure delete the claim. An over-limit body or a body that is not
+ *       valid UTF-8 completes it as not replayable (the default block policy), or deletes it under the release
+ *       policy. Everything else (2xx, 3xx, 4xx) completes it with the real status and body.</li>
  *   <li>The record is final <em>before</em> the client can see the response.</li>
  *   <li>The client always gets the response in full, whatever happens in the store; a store failure never turns a
  *       finished request into an error, and never hides the controller's own exception.</li>
@@ -413,9 +414,10 @@ class ResponseCaptureFilterTests {
 
         MockHttpServletResponse real = serveTyped(contentType, bytes);
 
-        assertNull(stored(), "the claim must be deleted so a retry can run again");
-        assertEquals(1, store.deletes.get());
-        assertEquals(0, store.completes.get());
+        assertEquals(Status.COMPLETED, stored().getStatus(), "the key must stay blocked so a retry does not run again");
+        assertFalse(stored().isReplayable());
+        assertNull(stored().getBody(), "the text must not be saved under the wrong charset");
+        assertEquals(0, store.deletes.get());
         assertArrayEquals(bytes, real.getContentAsByteArray(), "the client still gets the response");
     }
 
@@ -496,31 +498,53 @@ class ResponseCaptureFilterTests {
         assertEquals(500, real.getStatus());
     }
 
-    @Test
-    void aBodyThatIsNotValidUtf8CannotBeSavedSoTheClaimIsDeleted() throws Exception {
+    private static final byte[] NOT_UTF8 = {(byte) 0xFF, (byte) 0xFE, 0x00, (byte) 0x80};
+
+    /** Runs a claimed request through {@code target} whose controller writes {@code body}. */
+    private MockHttpServletResponse runWith(ResponseCaptureFilter target, byte[] body) throws Exception {
         seed();
-        byte[] binary = {(byte) 0xFF, (byte) 0xFE, 0x00, (byte) 0x80};
-
-        MockHttpServletResponse real = run((request, response) -> {
+        MockHttpServletResponse real = new MockHttpServletResponse();
+        target.doFilter(new MockHttpServletRequest("POST", "/orders"), real, (request, response) -> {
             interceptorWins(request, response, claim);
-            response.getOutputStream().write(binary);
+            response.getOutputStream().write(body);
         });
-
-        assertFalse(store.data.containsKey(KEY));
-        assertEquals(0, store.completes.get());
-        assertArrayEquals(binary, real.getContentAsByteArray(), "the client still gets the exact bytes");
+        return real;
     }
 
     @Test
-    void aBodyOverTheLimitIsSentInFullButTheClaimIsDeleted() throws Exception {
-        ResponseCaptureFilter small = new ResponseCaptureFilter(store, 8);
-        seed();
-        MockHttpServletResponse real = new MockHttpServletResponse();
+    void aBodyThatIsNotValidUtf8CannotBeSavedSoTheKeyIsBlocked() throws Exception {
+        MockHttpServletResponse real = runWith(filter, NOT_UTF8);
 
-        small.doFilter(new MockHttpServletRequest("POST", "/orders"), real, (request, response) -> {
-            interceptorWins(request, response, claim);
-            response.getOutputStream().write(utf8("123456789"));
-        });
+        assertEquals(Status.COMPLETED, stored().getStatus());
+        assertFalse(stored().isReplayable());
+        assertNull(stored().getBody());
+        assertEquals(0, store.deletes.get());
+        assertArrayEquals(NOT_UTF8, real.getContentAsByteArray(), "the client still gets the exact bytes");
+    }
+
+    @Test
+    void aBodyOverTheLimitIsSentInFullAndTheKeyIsBlocked() throws Exception {
+        MockHttpServletResponse real = runWith(new ResponseCaptureFilter(store, 8), utf8("123456789"));
+
+        assertEquals(Status.COMPLETED, stored().getStatus());
+        assertFalse(stored().isReplayable());
+        assertNull(stored().getBody());
+        assertEquals(0, store.deletes.get());
+        assertEquals("123456789", real.getContentAsString());
+    }
+
+    @Test
+    void withTheReleasePolicyABodyThatIsNotValidUtf8DeletesTheClaim() throws Exception {
+        MockHttpServletResponse real = runWith(new ResponseCaptureFilter(store, 1000, false, false), NOT_UTF8);
+
+        assertFalse(store.data.containsKey(KEY));
+        assertEquals(0, store.completes.get());
+        assertArrayEquals(NOT_UTF8, real.getContentAsByteArray(), "the client still gets the exact bytes");
+    }
+
+    @Test
+    void withTheReleasePolicyABodyOverTheLimitDeletesTheClaim() throws Exception {
+        MockHttpServletResponse real = runWith(new ResponseCaptureFilter(store, 8, false, false), utf8("123456789"));
 
         assertFalse(store.data.containsKey(KEY));
         assertEquals(0, store.completes.get());

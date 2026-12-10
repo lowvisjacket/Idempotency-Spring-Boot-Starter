@@ -43,12 +43,16 @@ import java.util.*;
  *   <li><b>Decide.</b> The record is <b>deleted</b> so the client can retry when the response should not be
  *       replayed, and <b>completed</b> otherwise:
  *     <ul>
- *       <li>status 500 or above: delete (a failure is retried, not replayed);</li>
+ *       <li>status 500 or above: delete (a failure is retried, not replayed), unless {@code replayServerErrors}
+ *           is set, in which case it is treated like any other status;</li>
  *       <li>status 401, 403, 407, 408, 425 or 429 ({@link IdempotencyDefaults#NEVER_SAVED_STATUSES}): delete, so a
  *           caller who was refused or throttled is not told the same thing for the whole TTL;</li>
  *       <li>the body went over {@link io.github.lowvisjacket.idempotency.config.IdempotencyDefaults#MAX_RESPONSE_SIZE_BYTES}
- *           (the response is still sent in full): delete, since it cannot be saved without cutting it;</li>
- *       <li>the body is not valid UTF-8 (the record stores text): delete;</li>
+ *           (the response is still sent in full), or is not valid UTF-8 (the record stores text): it cannot be
+ *           saved. With {@code blockUnreplayable} (set by default through
+ *           {@code idempotency.on-unreplayable-response=block}) complete a record with no body and
+ *           {@code replayable=false}, so a retry gets {@code 409 response-not-replayable} instead of running the
+ *           handler again; otherwise delete;</li>
  *       <li>anything else, including 3xx and 4xx: complete. Build a <em>new</em> record with status
  *           {@code COMPLETED}, the key, fingerprint and TTL of the claimed one, the response status, and the body as
  *           UTF-8 text ({@code null} when the body is empty). The claimed record itself is not changed.</li>
@@ -91,13 +95,16 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
     }
 
     /**
+     * Uses the same policies as the property defaults: a response that cannot be saved blocks its key
+     * ({@code on-unreplayable-response=block}), and a 5xx releases it ({@code on-server-error=release}).
+     *
      * @param store            where claimed records are completed or deleted
      * @param maxResponseBytes the most body bytes to hold per response (smaller values are handy in tests)
      * @throws NullPointerException     if {@code store} is null
      * @throws IllegalArgumentException if {@code maxResponseBytes} is negative
      */
     public ResponseCaptureFilter(IdempotencyStore store, int maxResponseBytes) {
-        this(store, maxResponseBytes, false, false);
+        this(store, maxResponseBytes, true, false);
     }
 
     /**
