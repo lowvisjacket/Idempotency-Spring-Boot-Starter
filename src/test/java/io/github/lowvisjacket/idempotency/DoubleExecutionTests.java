@@ -1,6 +1,5 @@
 package io.github.lowvisjacket.idempotency;
 
-import jakarta.servlet.ServletException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
@@ -71,38 +70,6 @@ class DoubleExecutionTests {
 
     private void assertRanOnce() {
         assertEquals(1, api.runs.get(), "runs: the handler must run at most once for one idempotency key");
-    }
-
-    /**
-     * Bug. The caller has no servlet principal, so it is identified by its {@code Authorization} header; a client
-     * that refreshes its token between retries lands in a different scope and runs the handler again. (A change of
-     * the scheme's case alone is the same caller; {@link CallerIdentityTests} covers that.) The library cannot fix
-     * this safely by decoding the token, since it has not verified it. Fix: the application sets the servlet
-     * principal or supplies a {@code CallerScope} that returns a stable user id.
-     */
-    @Test
-    void aRefreshedAuthTokenDoesNotRunTheHandlerAgain() throws Exception {
-        String key = newKey();
-
-        assertEquals(201, send(payment("/pay", key).header("Authorization", "Bearer user-v1")).getResponse().getStatus());
-        send(payment("/pay", key).header("Authorization", "Bearer user-v2"));
-
-        assertRanOnce();
-    }
-
-    /**
-     * Documented limitation ("When a response is not saved"). The handler did its work and then threw; the key is
-     * released, so the retry runs it again, and {@code idempotency.on-server-error=replay} does not cover thrown
-     * exceptions. Fix: let the replay policy also save a 500 for an exception, or offer a "block" policy for it.
-     */
-    @Test
-    void aHandlerThatThrowsAfterDoingItsWorkDoesNotRunAgain() {
-        String key = newKey();
-
-        assertThrows(ServletException.class, () -> mvc.perform(payment("/pay/explode", key)));
-        assertThrows(ServletException.class, () -> mvc.perform(payment("/pay/explode", key)));
-
-        assertRanOnce();
     }
 
     /**

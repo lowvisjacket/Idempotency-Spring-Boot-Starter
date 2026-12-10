@@ -135,6 +135,49 @@ class CallerIdentityTests {
         assertEquals(1, store.data.size());
     }
 
+    /**
+     * Documented: with no servlet principal, the credentials are the identity, so a refreshed token is a new caller
+     * and its retry gets a record of its own (and runs the handler again). The token is deliberately not decoded,
+     * because it has not been verified and a subject read from it could be forged.
+     */
+    @Test
+    void aRefreshedTokenIsANewCallerWhenTheAuthorizationHeaderIsTheIdentity() throws Exception {
+        IdempotencyInterceptor interceptor = interceptor(new CallerScope());
+
+        assertTrue(run(interceptor, post("Bearer user-v1"), new MockHttpServletResponse()));
+
+        assertTrue(run(interceptor, post("Bearer user-v2"), new MockHttpServletResponse()),
+                "a new token is a new caller, so it does not find the first record");
+        assertEquals(2, store.data.size());
+    }
+
+    /**
+     * The documented fix for the above (README, "scoped to the caller"): a {@link CallerScope} that returns a stable
+     * id from the application's own, verified authentication. A retry with a refreshed token then finds the first
+     * record and is refused as in progress, so the handler does not run again.
+     */
+    @Test
+    void aCallerScopeWithAStableIdKeepsARefreshedTokenOnTheSameRecord() throws Exception {
+        CallerScope stable = new CallerScope() {
+            @Override
+            protected String identify(jakarta.servlet.http.HttpServletRequest request) {
+                return (String) request.getAttribute("verifiedUserId");
+            }
+        };
+        IdempotencyInterceptor interceptor = interceptor(stable);
+        MockHttpServletRequest first = post("Bearer user-v1");
+        first.setAttribute("verifiedUserId", "alice");
+        MockHttpServletRequest retry = post("Bearer user-v2");
+        retry.setAttribute("verifiedUserId", "alice");
+
+        assertTrue(run(interceptor, first, new MockHttpServletResponse()));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        assertFalse(run(interceptor, retry, response), "the handler must not run a second time");
+        assertEquals(409, response.getStatus());
+        assertEquals(1, store.data.size());
+    }
+
     @Test
     void F12_aConfiguredTenantHeaderSeparatesTenantsBehindOneServiceAccount() throws Exception {
         IdempotencyInterceptor interceptor = interceptor(new CallerScope(null, null, List.of("X-Tenant-Id"), false));
