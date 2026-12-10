@@ -279,29 +279,43 @@ is served. If no `IdempotencyStore` bean exists, an application with `@Idempoten
 
 Please read these before relying on the library.
 
+**When a retry can still run the controller again:**
+
+- **Failures and refusals are retried, not replayed, by default.** If the controller does its work and then throws,
+  returns a `5xx`, or returns `401`, `403` or `407`, the key is released and a retry runs it again. Set
+  `idempotency.on-server-error=replay` and `idempotency.on-refusal-status=replay` if your controllers can fail or
+  refuse after doing their work. `408`, `425` and `429` are always released, since they tell the client to try again
+  later.
+- **A response that cannot be saved before the lease ends is lost.** If the process stops after the controller ran but
+  before its response was saved, or the store stays down for the whole in-progress lease, the claim expires and a retry
+  runs the controller again.
+- **A long request depends on its lease heartbeat.** If the store stays down for a whole in-progress lease while a
+  request is still running (or a custom store does not implement `extend`), the claim expires and a retry can run the
+  controller a second time. (A late finisher cannot overwrite or delete the newer request's record.)
+- **A refreshed token is a new caller** when the `Authorization` header is the identity (no servlet principal), so a
+  retry with a new token runs the controller again. Set the principal or define a `CallerScope` bean (see above).
+- **Large and binary responses can run again with `release`.** By default they are delivered normally and a retry gets
+  `409 response-not-replayable`; with `idempotency.on-unreplayable-response=release` the retry runs the controller
+  again instead.
+
+**Other limitations:**
+
 - **Async handlers are refused at startup.** An `@Idempotent` method that returns `Callable`, `DeferredResult`,
   `CompletionStage`, a reactive type, an emitter or `StreamingResponseBody` stops the application with a message naming
   the method. Its answer does not exist when the method returns, so it cannot be saved.
 - **Request bodies over 64 KB are rejected** (`413`) on `@Idempotent` endpoints, because the body is read into memory
-  to fingerprint it. Raise `idempotency.max-request-body-bytes` if you need more. Endpoints without the annotation receive large and chunked bodies unchanged.
-- **Large and binary responses are not replayed.** They are delivered normally, and a retry gets
-  `409 response-not-replayable` instead of the original response (see above).
+  to fingerprint it. Raise `idempotency.max-request-body-bytes` if you need more. Endpoints without the annotation
+  receive large and chunked bodies unchanged.
 - **A crash mid-request** leaves the key marked as running until the in-progress lease ends (1 minute by default), so
   retries get `409` until then.
-- **A response that cannot be saved before the lease ends is lost.** If the process stops after the controller ran but
-  before its response was saved, or the store stays down for the whole in-progress lease, the claim expires and a retry
-  runs the controller again.
-- **Only `POST`, `PUT` and `PATCH` bodies are fingerprinted.** Other methods are fingerprinted on method, path and query.
+- **Anonymous callers share one scope.** Anyone who knows (or guesses) a key can read its saved response. Set
+  `idempotency.anonymous-access=reject` to refuse them, or identify callers yourself (see above).
+- **Only `POST`, `PUT` and `PATCH` bodies are fingerprinted.** Other methods are fingerprinted on method, path and
+  query.
 - **Functional endpoints** (`RouterFunction`) are not covered; only annotated controllers are.
 - **Method security does not run again** when a response is replayed. Put access checks in a filter or interceptor.
-- **A long request depends on its lease heartbeat.** If the store stays down for a whole in-progress lease while a
-  request is still running (or a custom store does not implement `extend`), the claim expires and a retry can run the
-  handler a second time. (A late finisher cannot overwrite or delete the newer request's record.)
-- **A refreshed token is a new caller** when the `Authorization` header is the identity (no servlet principal), so a
-  retry with a new token runs the controller again. Set the principal or define a `CallerScope` bean (see above).
 - **There is no limit on how many keys one caller can create.** Rate-limit at the edge.
-- Redis is the only store so far.
-- **Note:** There are known issues with double execution, and details can be found in the Issues tab. These are expected to be resolved before the first stable release. 
+- **Redis is the only store so far.**
 
 ## Building
 
