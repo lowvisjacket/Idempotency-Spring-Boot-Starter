@@ -92,6 +92,9 @@ class IdempotencyInterceptorTests {
         /** The next N complete calls throw a {@code RedisConnectionFailureException}, then complete works again. */
         final AtomicInteger completeFailuresLeft = new AtomicInteger();
         volatile RuntimeException deleteFailure;
+        /** Calls to {@code extend} (lease heartbeats); not part of {@link #totalCalls()}. */
+        final AtomicInteger extensions = new AtomicInteger();
+        volatile RuntimeException extendFailure;
         /** Called inside {@code complete}, before the record is stored (to look at the world at that moment). */
         volatile java.util.function.Consumer<IdempotencyRecord> onComplete;
         final AtomicInteger others = new AtomicInteger();
@@ -154,6 +157,15 @@ class IdempotencyInterceptorTests {
             java.util.function.Consumer<IdempotencyRecord> hook = onComplete;
             if (hook != null) hook.accept(record);
             return data.computeIfPresent(record.getKey(), (k, old) -> copy(record)) != null;
+        }
+
+        /** Extends (here: just confirms) a claim that is still PENDING and still owned by {@code owner}. */
+        @Override
+        public boolean extend(String key, String owner, Duration lease) {
+            extensions.incrementAndGet();
+            if (extendFailure != null) throw extendFailure;
+            IdempotencyRecord r = data.get(key);
+            return r != null && r.getStatus() == Status.PENDING && java.util.Objects.equals(r.getOwner(), owner);
         }
 
         @Override

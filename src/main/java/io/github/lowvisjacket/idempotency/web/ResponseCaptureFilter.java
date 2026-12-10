@@ -198,7 +198,12 @@ public class ResponseCaptureFilter extends OncePerRequestFilter {
         CapturingResponse wrapper = new CapturingResponse(response, maxResponseBytes);
 
         try {
-            chain.doFilter(request, wrapper);
+            try {
+                chain.doFilter(request, wrapper);
+            } finally {
+                // The handler is done (or failed, or went async): stop extending the claim before it is settled.
+                LeaseHeartbeat.stop(request);
+            }
         } catch (IOException | ServletException | RuntimeException | Error e) {
             IdempotencyRecord claim = claimOf(request);
             if (claim == null) throw e;

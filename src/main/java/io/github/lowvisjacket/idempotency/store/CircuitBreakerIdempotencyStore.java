@@ -166,6 +166,15 @@ public class CircuitBreakerIdempotencyStore implements IdempotencyStore {
     }
 
     /**
+     * Guarded {@link IdempotencyStore#extend}. It must be passed on: the interface's default ("not supported") would
+     * otherwise stop every heartbeat at its first beat. {@code false} is a success, not a failure.
+     */
+    @Override
+    public boolean extend(String key, String owner, Duration lease) {
+        return guard(() -> idempotencyStore.extend(key, owner, lease));
+    }
+
+    /**
      * Guarded {@link IdempotencyStore#exists(String)}.
      *
      * <p><b>Preconditions:</b> as for {@link #claim}.
