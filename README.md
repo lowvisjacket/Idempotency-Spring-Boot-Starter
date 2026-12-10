@@ -99,7 +99,7 @@ A key is 1 to 255 printable ASCII characters with no spaces. Endpoints without t
 | Key missing, repeated, or not acceptable | `400`. |
 | Request body larger than `idempotency.max-request-body-bytes` (64 KB by default) | `413`. |
 | Caller cannot be identified, with `idempotency.anonymous-access=reject` | `401`. |
-| Same key, but the first request finished with a response that could not be saved, with `idempotency.on-unreplayable-response=block` | `409`. The controller does not run again. |
+| Same key, but the first request finished with a response that could not be saved (too large, or not text) | `409`. The controller does not run again. (With `idempotency.on-unreplayable-response=release`, the controller runs again instead.) |
 | The store cannot be reached | `503` with `Retry-After: 5`. The request is refused rather than run unprotected. |
 
 Refusals are `application/problem+json` ([RFC 9457](https://www.rfc-editor.org/rfc/rfc9457)) with a stable `type`:
@@ -128,6 +128,29 @@ name; failing that, the `Authorization` header; plus any headers listed in `idem
 say). A request with none of these is anonymous. By default all anonymous requests share one space, so anyone who knows
 a key can read its saved response: set `idempotency.anonymous-access=reject` to answer them with `401` instead.
 
+When the `Authorization` header is the identity, the case of its scheme and the spaces around it are ignored
+(`bearer abc` and `Bearer abc` are the same caller), but the credentials are compared exactly. So a client that
+**refreshes its token between retries counts as a new caller**, and its retry runs the controller again. The library does
+not decode the token to find a user id, because it has not verified the token and a forged one could then read another
+user's saved responses. If your tokens can change between retries, either let your authentication set the servlet
+principal (Spring Security does), or define a `CallerScope` bean that returns a stable id:
+
+```java
+@Bean
+CallerScope callerScope(IdempotencyProperties properties) {
+    return new CallerScope(properties.getNamespace(), properties.getKeySecret(), properties.getCallerHeaders(),
+            properties.getAnonymousAccess() == IdempotencyProperties.AnonymousAccess.REJECT) {
+        @Override
+        protected String identify(HttpServletRequest request) {
+            return (String) request.getAttribute("verifiedUserId"); // set by your own authentication
+        }
+    };
+}
+```
+
+`identify` replaces the whole default identity, including the `idempotency.caller-headers` values, so add a tenant id
+yourself if you need one. Returning `null` makes the caller anonymous.
+
 Redis keys can also carry a prefix (`idempotency.namespace`, so several applications can share a Redis) and be derived
 with a secret (`idempotency.key-secret`, so a Redis reader cannot recompute them from guessed user names).
 
@@ -139,20 +162,27 @@ never written to the store and never replayed.
 
 ### When a response is *not* saved
 
-The key is released instead, so a retry runs the controller again. The client still receives the response in full.
+In every case the client still receives the first response in full. What a retry gets depends on why it was not saved.
 
-- the status is `5xx`, or the controller threw an exception (a failure should be retried, not replayed; set
-  `idempotency.on-server-error=replay` to save `5xx` responses instead);
+The key is **released**, so a retry runs the controller again, when:
+
+- the status is `5xx`, or the controller threw an exception (a failure should be retried, not replayed). Set
+  `idempotency.on-server-error=replay` to save these instead: a `5xx` response is replayed as it was, and an exception
+  is saved as a `500` with no body;
 - the status is `401`, `403`, `407`, `408`, `425` or `429` (the request was refused or not processed, and a retry may
-  well succeed);
+  well succeed).
+
+The key is **blocked**, so a retry gets `409 response-not-replayable` and the controller does not run again, when the
+controller finished but its response cannot be stored:
+
 - the body is larger than `idempotency.max-response-body-bytes` (64 KB by default);
 - the body is not UTF-8 text (for example a PDF or an image).
 
-Other `3xx` and `4xx` responses are saved and replayed like any other.
+The controller has already done its work, and running it twice (charging a card twice, say) is worse than not being
+able to show the first answer. Where running again is harmless and a full answer on retry matters more, set
+`idempotency.on-unreplayable-response=release` (the default before 0.2.0).
 
-If the controller already did its work and then returned a response that cannot be saved (too large, binary), releasing
-the key means a retry does the work again. Where that is worse than a refusal, set
-`idempotency.on-unreplayable-response=block`: a retry then gets `409 response-not-replayable`.
+Other `3xx` and `4xx` responses are saved and replayed like any other.
 
 ## Configuration
 
@@ -174,8 +204,8 @@ idempotency.key-secret=change-me
 idempotency.caller-headers=X-Tenant-Id
 # shared | reject
 idempotency.anonymous-access=shared
-# release | block
-idempotency.on-unreplayable-response=release
+# block | release
+idempotency.on-unreplayable-response=block
 # release | replay
 idempotency.on-server-error=release
 
@@ -205,6 +235,11 @@ can run the handler a second time, and the first request's response is not saved
 If [Resilience4j](https://resilience4j.readme.io/) is on the classpath, the store is wrapped in a circuit breaker.
 When Redis keeps failing, the breaker opens and idempotent requests are answered with `503` straight away instead of
 each one waiting on a dead connection. It tries again after `wait-duration-in-open-state`.
+
+If the store fails **after** the controller has run, while its response is being saved, the client still gets the
+response. The save is retried a few times straight away (within about a quarter of a second), then in the background
+until the in-progress lease would have ended, so a store outage shorter than the lease never runs the controller twice.
+Meanwhile a retry gets `409`, and once a save lands it gets the saved response.
 
 ```xml
 <dependency>
@@ -237,16 +272,21 @@ Please read these before relying on the library.
   the method. Its answer does not exist when the method returns, so it cannot be saved.
 - **Request bodies over 64 KB are rejected** (`413`) on `@Idempotent` endpoints, because the body is read into memory
   to fingerprint it. Raise `idempotency.max-request-body-bytes` if you need more. Endpoints without the annotation receive large and chunked bodies unchanged.
-- **Large and binary responses are not replayed.** They are delivered normally, but a retry runs the code again (see
-  above).
+- **Large and binary responses are not replayed.** They are delivered normally, and a retry gets
+  `409 response-not-replayable` instead of the original response (see above).
 - **A crash mid-request** leaves the key marked as running until the in-progress lease ends (1 minute by default), so
   retries get `409` until then.
+- **A response that cannot be saved before the lease ends is lost.** If the process stops after the controller ran but
+  before its response was saved, or the store stays down for the whole in-progress lease, the claim expires and a retry
+  runs the controller again.
 - **Only `POST`, `PUT` and `PATCH` bodies are fingerprinted.** Other methods are fingerprinted on method, path and query.
 - **Functional endpoints** (`RouterFunction`) are not covered; only annotated controllers are.
 - **Method security does not run again** when a response is replayed. Put access checks in a filter or interceptor.
 - **If the in-progress lease ends while the first request is still running,** a retry can run the handler a second
   time. Set `idempotency.in-progress-lease` longer than your slowest request. (A late finisher cannot overwrite or
   delete the newer request's record.)
+- **A refreshed token is a new caller** when the `Authorization` header is the identity (no servlet principal), so a
+  retry with a new token runs the controller again. Set the principal or define a `CallerScope` bean (see above).
 - **There is no limit on how many keys one caller can create.** Rate-limit at the edge.
 - Redis is the only store so far.
 - **Note:** There are known issues with double execution, and details can be found in the Issues tab. These are expected to be resolved before the first stable release. 

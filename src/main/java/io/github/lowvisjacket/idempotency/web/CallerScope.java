@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletRequest;
 
 import java.security.Principal;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -17,7 +18,13 @@ import java.util.Objects;
  *   <li>the servlet principal's name, if there is one;</li>
  *   <li>otherwise a digest input built from the {@code Authorization} header, if it is present, so an application that
  *       authenticates with a bearer token or API key (and does not set the servlet principal) still keeps its users
- *       apart;</li>
+ *       apart. Surrounding spaces and the case of the scheme are ignored ({@code bearer x} and {@code Bearer  x} are
+ *       the same caller, as RFC 9110 makes schemes case-insensitive); the credentials are compared exactly, so
+ *       {@code Bearer x} and {@code Bearer X} are different callers. A header without a scheme (a bare API key) is
+ *       used as it is. Because the credentials are the identity, a client that refreshes its token between retries
+ *       is a new caller and its retry runs the handler again. The token is deliberately not decoded: it has not been
+ *       verified here, so a subject read from it could be forged. Set the servlet principal, or override
+ *       {@link #identify} to return a stable user id, if tokens can change between retries;</li>
  *   <li>otherwise anonymous: every anonymous caller shares one namespace. That is inherent, and it means anyone who
  *       knows (or guesses) a key can read the saved response for it. Use {@code anonymous-access=reject} to refuse
  *       anonymous callers, or scope them yourself.</li>
@@ -55,8 +62,17 @@ public class CallerScope {
             identity = principal.getName() == null ? "" : principal.getName();
         } else {
             String authorization = request.getHeader("Authorization");
-            if (authorization != null && !authorization.isEmpty()) {
-                identity = "\u0000authorization\u0000" + authorization;
+            if (authorization != null) {
+                authorization = authorization.trim();
+                if (!authorization.isEmpty()) {
+                    String[] temp = authorization.split("\\s+", 2);
+                    if (temp.length > 1) {
+                        String parts = temp[0].toLowerCase(Locale.ROOT) + " " + temp[1];
+                        identity = "\u0000authorization\u0000" + parts;
+                    } else {
+                        identity = "\u0000authorization\u0000" + temp[0];
+                    }
+                }
             }
         }
         if (identity == null || extraHeaders.isEmpty()) {

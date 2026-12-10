@@ -26,6 +26,9 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+
 /**
  * Wires the library into a Spring MVC application, so adding the starter to the classpath is all a user does.
  *
@@ -38,6 +41,8 @@ import tools.jackson.databind.ObjectMapper;
  *       {@code IdempotencyDefaults};</li>
  *   <li>a {@link WebMvcConfigurer} that adds the interceptor to Spring MVC for every path. The interceptor itself
  *       ignores endpoints without {@code @Idempotent}.</li>
+ *   <li>one daemon thread ({@code idempotency-save-retry}) on which the response filter retries a save that failed
+ *       while the request was answered. It is internal and cannot be replaced.</li>
  * </ul>
  *
  * <p>When it switches itself off (no error, simply no beans):
@@ -83,7 +88,8 @@ public class IdempotencyAutoConfiguration {
     }
 
     /**
-     * @return the interceptor that claims keys, refuses repeats and replays saved responses
+     * @return how the caller of a request is identified, which scopes its stored keys; define a {@link CallerScope}
+     *         bean to replace it
      */
     @Bean
     @ConditionalOnMissingBean
@@ -92,6 +98,9 @@ public class IdempotencyAutoConfiguration {
                 properties.getAnonymousAccess() == IdempotencyProperties.AnonymousAccess.REJECT);
     }
 
+    /**
+     * @return the interceptor that claims keys, refuses repeats and replays saved responses
+     */
     @Bean
     @ConditionalOnMissingBean
     public IdempotencyInterceptor idempotencyInterceptor(IdempotencyStore store, Fingerprint fingerprint,
@@ -115,16 +124,43 @@ public class IdempotencyAutoConfiguration {
     }
 
     /**
-     * Registers the {@link ResponseCaptureFilter}, holding at most {@code properties.getMaxResponseBodyBytes()} bytes.
+     * The thread that retries saving a response after the store failed while the request was answered. It is wrapped
+     * in a type of its own on purpose: a bare {@link ScheduledExecutorService} bean would be picked up by
+     * {@code @Scheduled} and would make Spring Boot's own task scheduler back off.
+     *
+     * @return one named daemon thread, stopped when the context closes
+     */
+    @Bean
+    SaveRetryScheduler idempotencySaveRetryScheduler() {
+        return new SaveRetryScheduler(Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "idempotency-save-retry");
+            thread.setDaemon(true); // never keeps the JVM alive
+            return thread;
+        }));
+    }
+
+    /** Owns the save-retry executor; Spring calls {@link #close()} when the context closes. */
+    record SaveRetryScheduler(ScheduledExecutorService executor) implements AutoCloseable {
+        @Override
+        public void close() {
+            // Pending retries are dropped: their claims expire with the lease, as after any other shutdown.
+            executor.shutdownNow();
+        }
+    }
+
+    /**
+     * Registers the {@link ResponseCaptureFilter}, holding at most {@code properties.getMaxResponseBodyBytes()} bytes
+     * and retrying a failed save on {@code saveRetries} until the in-progress lease would have ended.
      *
      * @return a registration for all URLs, running at {@code IdempotencyDefaults.RESPONSE_FILTER_ORDER}
      */
     @Bean
     public FilterRegistrationBean<ResponseCaptureFilter> responseCaptureFilterRegistration(
-            IdempotencyStore store, IdempotencyProperties properties) {
+            IdempotencyStore store, IdempotencyProperties properties, SaveRetryScheduler saveRetries) {
         FilterRegistrationBean<ResponseCaptureFilter> filterRegistrationBean = new FilterRegistrationBean<ResponseCaptureFilter>(new ResponseCaptureFilter(store, properties.getMaxResponseBodyBytes(),
                 properties.getOnUnreplayableResponse() == IdempotencyProperties.UnreplayableResponsePolicy.BLOCK,
-                properties.getOnServerError() == IdempotencyProperties.ServerErrorPolicy.REPLAY));
+                properties.getOnServerError() == IdempotencyProperties.ServerErrorPolicy.REPLAY,
+                saveRetries.executor(), properties.getInProgressLease()));
         filterRegistrationBean.setOrder(IdempotencyDefaults.RESPONSE_FILTER_ORDER);
         return filterRegistrationBean;
     }
@@ -154,7 +190,8 @@ public class IdempotencyAutoConfiguration {
      *
      * @param mappings the application's handler mappings
      * @return the check, run by Spring after all singletons are created
-     * @see AsyncHandlerGuard
+     * @see IdempotentHandlerValidator
+     * @see io.github.lowvisjacket.idempotency.web.AsyncHandlerGuard
      */
     @Bean
     public SmartInitializingSingleton idempotencyAsyncHandlerCheck(ObjectProvider<RequestMappingHandlerMapping> mappings) {

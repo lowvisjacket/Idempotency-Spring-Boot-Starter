@@ -89,6 +89,8 @@ class IdempotencyInterceptorTests {
         final AtomicInteger completes = new AtomicInteger();
         final AtomicInteger deletes = new AtomicInteger();
         volatile RuntimeException completeFailure;
+        /** The next N complete calls throw a {@code RedisConnectionFailureException}, then complete works again. */
+        final AtomicInteger completeFailuresLeft = new AtomicInteger();
         volatile RuntimeException deleteFailure;
         /** Called inside {@code complete}, before the record is stored (to look at the world at that moment). */
         volatile java.util.function.Consumer<IdempotencyRecord> onComplete;
@@ -146,6 +148,9 @@ class IdempotencyInterceptorTests {
             writes.incrementAndGet();
             completes.incrementAndGet();
             if (completeFailure != null) throw completeFailure;
+            if (completeFailuresLeft.getAndUpdate(n -> Math.max(0, n - 1)) > 0) {
+                throw new org.springframework.data.redis.RedisConnectionFailureException("injected: Redis blipped");
+            }
             java.util.function.Consumer<IdempotencyRecord> hook = onComplete;
             if (hook != null) hook.accept(record);
             return data.computeIfPresent(record.getKey(), (k, old) -> copy(record)) != null;

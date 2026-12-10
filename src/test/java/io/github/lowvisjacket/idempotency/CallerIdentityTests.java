@@ -7,6 +7,9 @@ import io.github.lowvisjacket.idempotency.web.CallerScope;
 import io.github.lowvisjacket.idempotency.web.IdempotencyInterceptor;
 import io.github.lowvisjacket.idempotency.web.ProblemResponseWriter;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.web.method.HandlerMethod;
@@ -73,6 +76,61 @@ class CallerIdentityTests {
         MockHttpServletResponse retry = new MockHttpServletResponse();
 
         assertFalse(run(interceptor, post("Bearer token-of-alice"), retry));
+        assertEquals(409, retry.getStatus());
+        assertEquals(1, store.data.size());
+    }
+
+    /** The stored key the default {@link CallerScope} builds for key {@code k1} and this Authorization header. */
+    private static String storedKeyFor(String authorization) {
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/pay");
+        request.addHeader("Authorization", authorization);
+        return new CallerScope().storedKey(request, "k1");
+    }
+
+    /**
+     * RFC 9110 section 11.1: the auth scheme is case-insensitive, and a client may change its case (or the spacing
+     * around it) between retries. Those are the same caller, so they must land on the same record.
+     */
+    @ParameterizedTest(name = "\"{0}\" is the same caller as \"Bearer token-of-alice\"")
+    @ValueSource(strings = {"bearer token-of-alice", "BEARER token-of-alice", "bEaReR token-of-alice",
+            "Bearer   token-of-alice", "  Bearer token-of-alice", "Bearer token-of-alice  "})
+    void theSchemesCaseAndSurroundingSpacesDoNotChangeTheCaller(String authorization) {
+        assertEquals(storedKeyFor("Bearer token-of-alice"), storedKeyFor(authorization));
+    }
+
+    /**
+     * Credentials are case-sensitive: {@code abc} and {@code ABC} are different tokens, and Basic credentials are
+     * Base64, where case is part of the value. Folding their case would put two different callers in one scope, and
+     * one could be replayed the other's saved response.
+     */
+    @ParameterizedTest(name = "\"{0}\" and \"{1}\" are different callers")
+    @CsvSource(delimiter = '|', value = {
+            "Bearer abc            | Bearer ABC",
+            "Bearer token-of-alice | Bearer TOKEN-OF-ALICE",
+            "Basic dXNlcjpwdw==    | Basic DXNLCJPDW==",
+            "Bearer abc            | Basic abc",
+            "api-key-abc           | API-KEY-ABC"
+    })
+    void credentialsThatDifferOnlyInCaseAreDifferentCallers(String first, String second) {
+        assertNotEquals(storedKeyFor(first), storedKeyFor(second));
+    }
+
+    /** A header with no scheme (a bare API key) is used as it is, apart from surrounding spaces. */
+    @Test
+    void aBareApiKeyIsTheSameCallerOnlyWithTheSameValue() {
+        assertEquals(storedKeyFor("api-key-abc"), storedKeyFor("  api-key-abc  "));
+        assertNotEquals(storedKeyFor("api-key-abc"), storedKeyFor("api-key-abd"));
+    }
+
+    /** End to end through the interceptor: a retry that only changes the scheme's case is refused as in progress. */
+    @Test
+    void aRetryThatOnlyChangesTheSchemesCaseFindsTheFirstRecord() throws Exception {
+        IdempotencyInterceptor interceptor = interceptor(new CallerScope());
+
+        assertTrue(run(interceptor, post("bearer token-of-alice"), new MockHttpServletResponse()));
+        MockHttpServletResponse retry = new MockHttpServletResponse();
+
+        assertFalse(run(interceptor, post("Bearer token-of-alice"), retry), "the handler must not run a second time");
         assertEquals(409, retry.getStatus());
         assertEquals(1, store.data.size());
     }

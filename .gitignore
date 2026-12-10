@@ -35,5 +35,7 @@ build/
 ### Local notes and scratch files (not published) ###
 *.md
 !README.md
+!CHANGELOG.md
 docs/
 scratch*
+.claude/

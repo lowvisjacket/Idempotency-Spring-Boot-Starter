@@ -18,7 +18,7 @@ import java.time.Duration;
  * idempotency.key-secret=change-me
  * idempotency.caller-headers=X-Tenant-Id
  * idempotency.anonymous-access=shared             (or reject)
- * idempotency.on-unreplayable-response=release   (or block)
+ * idempotency.on-unreplayable-response=block     (or release)
  * idempotency.on-server-error=release            (or replay)
  * idempotency.circuit-breaker.enabled=true
  * idempotency.circuit-breaker.sliding-window-size=20
@@ -140,23 +140,23 @@ public class IdempotencyProperties {
     }
 
     /** What to do with the key when the finished response is too large or not text and so cannot be replayed. */
-    private UnreplayableResponsePolicy onUnreplayableResponse = UnreplayableResponsePolicy.RELEASE;
+    private UnreplayableResponsePolicy onUnreplayableResponse = UnreplayableResponsePolicy.BLOCK;
 
     /** What to do with the key when the response status is 5xx. */
     private ServerErrorPolicy onServerError = ServerErrorPolicy.RELEASE;
 
     /**
-     * {@code RELEASE}: delete the record, so a retry runs the handler again (the default, and what the README has
-     * always said). {@code BLOCK}: keep a record that says the request finished, and answer a retry with
-     * {@code 409 response-not-replayable} without running the handler again. Use {@code BLOCK} where running twice
-     * is worse than not being able to show the first answer, such as payments.
+     * {@code BLOCK} (the default): keep a record that says the request finished, and answer a retry with
+     * {@code 409 response-not-replayable} without running the handler again, so the handler never runs twice for
+     * one key. {@code RELEASE}: delete the record, so a retry runs the handler again (the default before 0.2.0).
+     * Use {@code RELEASE} only where running twice is harmless and a client should get a full answer on retry.
      */
     public enum UnreplayableResponsePolicy { RELEASE, BLOCK }
 
     /**
      * {@code RELEASE}: delete the record, so a retry runs the handler again (the default). {@code REPLAY}: save the
-     * 5xx response like any other and replay it. An exception that escapes the handler always releases the key,
-     * because there is no response to save.
+     * 5xx response like any other and replay it. Under {@code REPLAY} an exception that escapes the handler is saved
+     * as a {@code 500} with no body, so a retry gets that {@code 500} back instead of running the handler again.
      */
     public enum ServerErrorPolicy { RELEASE, REPLAY }
 
