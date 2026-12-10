@@ -83,7 +83,8 @@ public class IdempotencyAutoConfiguration {
     }
 
     /**
-     * @return the interceptor that claims keys, refuses repeats and replays saved responses
+     * @return how the caller of a request is identified, which scopes its stored keys; define a {@link CallerScope}
+     *         bean to replace it
      */
     @Bean
     @ConditionalOnMissingBean
@@ -92,6 +93,9 @@ public class IdempotencyAutoConfiguration {
                 properties.getAnonymousAccess() == IdempotencyProperties.AnonymousAccess.REJECT);
     }
 
+    /**
+     * @return the interceptor that claims keys, refuses repeats and replays saved responses
+     */
     @Bean
     @ConditionalOnMissingBean
     public IdempotencyInterceptor idempotencyInterceptor(IdempotencyStore store, Fingerprint fingerprint,
@@ -154,7 +158,8 @@ public class IdempotencyAutoConfiguration {
      *
      * @param mappings the application's handler mappings
      * @return the check, run by Spring after all singletons are created
-     * @see AsyncHandlerGuard
+     * @see IdempotentHandlerValidator
+     * @see io.github.lowvisjacket.idempotency.web.AsyncHandlerGuard
      */
     @Bean
     public SmartInitializingSingleton idempotencyAsyncHandlerCheck(ObjectProvider<RequestMappingHandlerMapping> mappings) {

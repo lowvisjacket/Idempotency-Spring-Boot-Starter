@@ -129,6 +129,29 @@ name; failing that, the `Authorization` header; plus any headers listed in `idem
 say). A request with none of these is anonymous. By default all anonymous requests share one space, so anyone who knows
 a key can read its saved response: set `idempotency.anonymous-access=reject` to answer them with `401` instead.
 
+When the `Authorization` header is the identity, the case of its scheme and the spaces around it are ignored
+(`bearer abc` and `Bearer abc` are the same caller), but the credentials are compared exactly. So a client that
+**refreshes its token between retries counts as a new caller**, and its retry runs the controller again. The library does
+not decode the token to find a user id, because it has not verified the token and a forged one could then read another
+user's saved responses. If your tokens can change between retries, either let your authentication set the servlet
+principal (Spring Security does), or define a `CallerScope` bean that returns a stable id:
+
+```java
+@Bean
+CallerScope callerScope(IdempotencyProperties properties) {
+    return new CallerScope(properties.getNamespace(), properties.getKeySecret(), properties.getCallerHeaders(),
+            properties.getAnonymousAccess() == IdempotencyProperties.AnonymousAccess.REJECT) {
+        @Override
+        protected String identify(HttpServletRequest request) {
+            return (String) request.getAttribute("verifiedUserId"); // set by your own authentication
+        }
+    };
+}
+```
+
+`identify` replaces the whole default identity, including the `idempotency.caller-headers` values, so add a tenant id
+yourself if you need one. Returning `null` makes the caller anonymous.
+
 Redis keys can also carry a prefix (`idempotency.namespace`, so several applications can share a Redis) and be derived
 with a secret (`idempotency.key-secret`, so a Redis reader cannot recompute them from guessed user names).
 
@@ -255,6 +278,8 @@ Please read these before relying on the library.
 - **If the in-progress lease ends while the first request is still running,** a retry can run the handler a second
   time. Set `idempotency.in-progress-lease` longer than your slowest request. (A late finisher cannot overwrite or
   delete the newer request's record.)
+- **A refreshed token is a new caller** when the `Authorization` header is the identity (no servlet principal), so a
+  retry with a new token runs the controller again. Set the principal or define a `CallerScope` bean (see above).
 - **There is no limit on how many keys one caller can create.** Rate-limit at the edge.
 - Redis is the only store so far.
 

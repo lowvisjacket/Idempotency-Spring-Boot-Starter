@@ -89,21 +89,18 @@ class DoubleExecutionTests {
     }
 
     /**
-     * Bug. The caller has no servlet principal, so it is identified by the raw {@code Authorization} header; a client
-     * that refreshes its token (or changes the scheme's case) between retries lands in a different scope and runs
-     * the handler again. Fix: identify bearer-token callers by a stable subject (decoded token, or a
-     * {@code CallerScope} that the application must supply), or at least normalise the scheme.
+     * Bug. The caller has no servlet principal, so it is identified by its {@code Authorization} header; a client
+     * that refreshes its token between retries lands in a different scope and runs the handler again. (A change of
+     * the scheme's case alone is the same caller; {@link CallerIdentityTests} covers that.) The library cannot fix
+     * this safely by decoding the token, since it has not verified it. Fix: the application sets the servlet
+     * principal or supplies a {@code CallerScope} that returns a stable user id.
      */
-    @ParameterizedTest(name = "first \"{0}\", retry \"{1}\"")
-    @CsvSource({
-            "Bearer user-v1, Bearer user-v2",
-            "bearer user-v1, Bearer user-v1"
-    })
-    void aRefreshedAuthTokenDoesNotRunTheHandlerAgain(String firstAuth, String retryAuth) throws Exception {
+    @Test
+    void aRefreshedAuthTokenDoesNotRunTheHandlerAgain() throws Exception {
         String key = newKey();
 
-        assertEquals(201, send(payment("/pay", key).header("Authorization", firstAuth)).getResponse().getStatus());
-        send(payment("/pay", key).header("Authorization", retryAuth));
+        assertEquals(201, send(payment("/pay", key).header("Authorization", "Bearer user-v1")).getResponse().getStatus());
+        send(payment("/pay", key).header("Authorization", "Bearer user-v2"));
 
         assertRanOnce();
     }
