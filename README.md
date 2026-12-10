@@ -1,7 +1,7 @@
 # Idempotency Spring Boot Starter
 
 [![CI](https://github.com/lowvisjacket/Idempotency-Spring-Boot-Starter/actions/workflows/ci.yml/badge.svg)](https://github.com/lowvisjacket/Idempotency-Spring-Boot-Starter/actions/workflows/ci.yml)
-![Version 0.1.0](https://img.shields.io/badge/version-0.1.0-orange.svg)
+![Version 0.2.0](https://img.shields.io/badge/version-0.2.0-orange.svg)
 [![Java 21](https://img.shields.io/badge/Java-21-orange.svg)](https://adoptium.net/)
 [![Spring Boot 4](https://img.shields.io/badge/Spring%20Boot-4.x-6DB33F.svg)](https://spring.io/projects/spring-boot)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
@@ -40,7 +40,7 @@ Idempotency-Key: abc123             Idempotency-Key: abc123             Idempote
 ```
 git clone https://github.com/lowvisjacket/Idempotency-Spring-Boot-Starter.git
 cd Idempotency-Spring-Boot-Starter
-git checkout v0.1.0
+git checkout v0.2.0
 ./mvnw install -DskipTests
 ```
 
@@ -53,7 +53,7 @@ the tests run as part of the install.
 <dependency>
     <groupId>io.github.lowvisjacket</groupId>
     <artifactId>idempotency-spring-boot-starter</artifactId>
-    <version>0.1.0</version>
+    <version>0.2.0</version>
 </dependency>
 <dependency>
     <groupId>org.springframework.boot</groupId>
@@ -62,7 +62,7 @@ the tests run as part of the install.
 ```
 
 With Gradle, add `mavenLocal()` to `repositories` and use
-`implementation 'io.github.lowvisjacket:idempotency-spring-boot-starter:0.1.0'`.
+`implementation 'io.github.lowvisjacket:idempotency-spring-boot-starter:0.2.0'`.
 
 **3. Point Spring at Redis** as you normally would (`spring.data.redis.host`, and so on). There is nothing to configure
 for the library itself: with a Redis connection present it switches itself on.
